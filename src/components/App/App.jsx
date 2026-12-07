@@ -38,7 +38,7 @@ const getCategoryBackground = (category_id) => {
     8: '/images/island.jpeg',
     9: '/images/winter.jpeg',
     10: '/images/landmarks.jpeg',
-    11: '/images/themepark.jpeg',
+    11: '/images/theme-parks.jpg',
   };
   return images[category_id] || null;
 };
