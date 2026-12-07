@@ -81,7 +81,8 @@ VALUES
     ('Countryside/Farmland'),
     ('Tropical Island'),
     ('Winter Wonderland'),
-    ('Historical/Landmarks');
+    ('Historical/Landmarks'),
+    ('Theme Parks');
 
 
     CREATE TABLE checklist (
