@@ -332,6 +332,7 @@ const TripDetails = ({ user }) => {
         <div className="td-card">
           <DisplayItineraries
             trip_id={trip.trip_id}
+            tripStartDate={trip.start_date}
             onSelectItinerary={handleSelectItinerary}
             selectedItinerary={selectedItinerary}
             onSaveItinerary={handleSaveItinerary}
