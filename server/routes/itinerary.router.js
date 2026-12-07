@@ -77,12 +77,39 @@ router.post(
 // updating itinerary
 router.put('/:id', rejectUnauthenticated, (req, res) => {
   const itineraryId = req.params.id;
-  const { day, activity, location, notes } = req.body;
+  const { day, activity, location, notes, latitude, longitude } = req.body;
   const userId = req.user.id;
+
+  // Coordinates are optional: omit both to keep the current pin. If either is
+  // sent, both must be valid so a pin can't end up half-moved.
+  const hasLat = latitude !== undefined && latitude !== null && latitude !== '';
+  const hasLng = longitude !== undefined && longitude !== null && longitude !== '';
+  let lat = null;
+  let lng = null;
+  if (hasLat || hasLng) {
+    lat = Number(latitude);
+    lng = Number(longitude);
+    if (
+      !hasLat ||
+      !hasLng ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'latitude and longitude must both be valid coordinates',
+      });
+    }
+  }
 
   const query = `
         UPDATE "itinerary"
-        SET "day" = $1, "activity" = $2, "location" = $3, "notes" = $4
+        SET "day" = $1, "activity" = $2, "location" = $3, "notes" = $4,
+            "latitude" = COALESCE($7, "latitude"), "longitude" = COALESCE($8, "longitude")
         WHERE "itinerary_id" = $5
         AND "trip_id" IN (
             SELECT "trip_id" FROM "trips" WHERE "user_id" = $6
@@ -92,7 +119,7 @@ router.put('/:id', rejectUnauthenticated, (req, res) => {
         RETURNING *;
     `;
 
-  const values = [day, activity, location, notes, itineraryId, userId];
+  const values = [day, activity, location, notes, itineraryId, userId, lat, lng];
 
   pool
     .query(query, values)

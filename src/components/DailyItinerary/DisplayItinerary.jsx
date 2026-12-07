@@ -2,6 +2,8 @@ import moment from 'moment';
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
+
+import ItineraryPinPicker from './ItineraryPinPicker';
 import './itinerary.css';
 
 // Calendar day number of `day` within the trip, counting `start` as Day 1.
@@ -47,6 +49,10 @@ const DisplayItineraries = ({
 
   const handleItineraryChange = (e) => {
     onSelectItinerary({ ...selectedItinerary, [e.target.name]: e.target.value });
+  };
+
+  const handlePinChange = (pin) => {
+    onSelectItinerary({ ...selectedItinerary, ...pin });
   };
 
   const handleDeleteItinerary = (itineraryId) => {
@@ -99,43 +105,50 @@ const DisplayItineraries = ({
                   /* ── Edit mode ── */
                   <div className="di-edit">
                     <div className="di-edit-title">Editing Day</div>
-                    <div className="di-edit-fields">
-                      <div className="di-field">
-                        <label>Day</label>
-                        <input
-                          type="date"
-                          name="day"
-                          value={moment(selectedItinerary.day).format('YYYY-MM-DD')}
-                          onChange={handleItineraryChange}
-                        />
+                    <div className="di-edit-body">
+                      <div className="di-edit-fields">
+                        <div className="di-field">
+                          <label>Day</label>
+                          <input
+                            type="date"
+                            name="day"
+                            value={moment(selectedItinerary.day).format('YYYY-MM-DD')}
+                            onChange={handleItineraryChange}
+                          />
+                        </div>
+                        <div className="di-field">
+                          <label>Location</label>
+                          <input
+                            type="text"
+                            name="location"
+                            value={selectedItinerary.location}
+                            onChange={handleItineraryChange}
+                          />
+                        </div>
+                        <div className="di-field">
+                          <label>Activity</label>
+                          <input
+                            type="text"
+                            name="activity"
+                            value={selectedItinerary.activity}
+                            onChange={handleItineraryChange}
+                          />
+                        </div>
+                        <div className="di-field">
+                          <label>Notes</label>
+                          <textarea
+                            name="notes"
+                            rows={2}
+                            value={selectedItinerary.notes}
+                            onChange={handleItineraryChange}
+                          />
+                        </div>
                       </div>
-                      <div className="di-field">
-                        <label>Location</label>
-                        <input
-                          type="text"
-                          name="location"
-                          value={selectedItinerary.location}
-                          onChange={handleItineraryChange}
-                        />
-                      </div>
-                      <div className="di-field">
-                        <label>Activity</label>
-                        <input
-                          type="text"
-                          name="activity"
-                          value={selectedItinerary.activity}
-                          onChange={handleItineraryChange}
-                        />
-                      </div>
-                      <div className="di-field">
-                        <label>Notes</label>
-                        <textarea
-                          name="notes"
-                          rows={2}
-                          value={selectedItinerary.notes}
-                          onChange={handleItineraryChange}
-                        />
-                      </div>
+                      <ItineraryPinPicker
+                        latitude={selectedItinerary.latitude}
+                        longitude={selectedItinerary.longitude}
+                        onChange={handlePinChange}
+                      />
                     </div>
                     <div className="di-edit-actions">
                       <button

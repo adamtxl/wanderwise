@@ -41,7 +41,7 @@ function* addItinerary(action) {
 function* updateItinerary(action) {
   try {
     console.log('updateItinerary action.payload:', action.payload);
-    const { itinerary_id, day, activity, location, notes, trip_id } = action.payload;
+    const { itinerary_id, day, activity, location, notes, latitude, longitude } = action.payload;
     console.log(`PUT request to /api/itinerary/${action.payload.itinerary_id}`); // Log URL
     yield axios.put(`/api/itinerary/${action.payload.itinerary_id}`, {
       itinerary_id,
@@ -49,6 +49,8 @@ function* updateItinerary(action) {
       activity,
       location,
       notes,
+      latitude,
+      longitude,
     });
     yield put({ type: 'FETCH_ITINERARIES', payload: action.payload.trip_id });
   } catch (error) {

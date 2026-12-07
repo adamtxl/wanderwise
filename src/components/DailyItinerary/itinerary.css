@@ -239,6 +239,54 @@
   gap: 0.5rem;
 }
 
+/* The card being edited spans the whole grid row so the pin map has room */
+.di-grid .di-card-editing {
+  grid-column: 1 / -1;
+}
+
+.di-edit-body {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 2fr;
+  gap: 1rem;
+}
+
+@media (max-width: 700px) {
+  .di-edit-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.di-pin-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.di-pin-hint {
+  font-size: 0.75rem;
+  color: var(--faint);
+}
+
+.di-pin-map {
+  height: 320px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.di-pin-saved {
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.di-pin-coords {
+  font-size: 0.7rem;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── Buttons: Display ── */
 .btn-di-primary {
   background: linear-gradient(135deg, var(--gold), var(--gold-lt));
