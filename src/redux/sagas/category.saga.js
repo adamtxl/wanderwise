@@ -6,10 +6,10 @@ function* fetchCategories() {
   try {
     console.log('Saga: Fetching categories...');
     const response = yield call(axios.get, '/api/trip-categories');
-    console.log('Saga: Categories fetched:', response.data);
+
     yield put({ type: 'SET_CATEGORIES', payload: response.data.data });
   } catch (error) {
-    console.error('Saga: Error fetching categories', error);
+    console.error('Saga: Error fetching categories', error?.response?.status);
   }
 }
 

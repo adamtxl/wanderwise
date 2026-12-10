@@ -32,7 +32,7 @@ function* fetchLocations(action) {
       console.warn('No valid coordinates found in itineraries or map items.');
     }
   } catch (error) {
-    console.log('Error fetching locations', error);
+    console.log('Error fetching locations', error?.response?.status);
   }
 }
 

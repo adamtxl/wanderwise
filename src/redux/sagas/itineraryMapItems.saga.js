@@ -7,7 +7,7 @@ function* fetchItineraryMapItems(action) {
     const response = yield call(axios.get, `/api/itinerary_map_items/${action.payload}`);
     yield put({ type: 'SET_ITINERARY_MAP_ITEMS', payload: response.data });
   } catch (error) {
-    console.error('Error fetching itinerary map items:', error);
+    console.error('Error fetching itinerary map items:', error?.response?.status);
   }
 }
 
@@ -17,7 +17,7 @@ function* addItineraryMapItem(action) {
     yield call(axios.post, '/api/itinerary_map_items', action.payload);
     yield put({ type: 'FETCH_ITINERARY_MAP_ITEMS', payload: action.payload.itinerary_id });
   } catch (error) {
-    console.error('Error adding itinerary map item:', error);
+    console.error('Error adding itinerary map item:', error?.response?.status);
   }
 }
 

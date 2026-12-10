@@ -7,7 +7,7 @@ function* fetchUserItems() {
     const response = yield call(axios.get, '/api/user-items');
     yield put({ type: 'SET_USER_ITEMS', payload: response.data });
   } catch (error) {
-    console.error('Error fetching user items:', error);
+    console.error('Error fetching user items:', error?.response?.status);
   }
 }
 
@@ -17,7 +17,7 @@ function* addUserItem(action) {
     const response = yield call(axios.post, '/api/user-items', action.payload);
     yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
   } catch (error) {
-    console.error('Error adding user item:', error);
+    console.error('Error adding user item:', error?.response?.status);
     // Handle unauthorized error
     if (error.response && error.response.status === 401) {
       yield put({ type: 'LOGOUT' });
@@ -31,18 +31,17 @@ function* deleteUserItem(action) {
     yield call(axios.delete, `/api/user-items/${action.payload}`);
     yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
   } catch (error) {
-    console.error('Error deleting user item:', error);
+    console.error('Error deleting user item:', error?.response?.status);
   }
 }
 
 // Update User Item
 function* updateUserItem(action) {
-  console.log('Update payload:', action.payload); // Log the payload to the console
   try {
     yield call(axios.put, `/api/user-items/${action.payload.item_id}`, action.payload);
     yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
   } catch (error) {
-    console.error('Error updating user item:', error);
+    console.error('Error updating user item:', error?.response?.status);
   }
 }
 

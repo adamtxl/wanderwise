@@ -1,18 +1,26 @@
-const userReducer = (state = { isAuthenticated: false, isAdmin: false }, action) => {
+const anonymous = { isAuthenticated: false, isAdmin: false };
+
+const userReducer = (state = anonymous, action) => {
   switch (action.type) {
     case 'SET_USER':
       return {
-        ...action.payload, // spread the user data into the state
-        isAuthenticated: !!action.payload.id, // authenticated if user has an ID
+        ...action.payload,
+        isAuthenticated: !!action.payload.id,
         isAdmin: action.payload.admin,
       };
+    case 'PROFILE_SESSION_MISMATCH':
+      return { ...anonymous, loading: true };
+    case 'CHECK_SESSION':
+      return { ...anonymous, expectedUsername: action.payload?.username };
+    case 'LOGIN':
+    case 'LOGOUT':
+    case 'LOGIN_FAILED':
+    case 'LOGIN_FAILED_NO_CODE':
     case 'UNSET_USER':
-      return { isAuthenticated: false, isAdmin: false };
+      return { ...anonymous, sessionClosed: true };
     default:
       return state;
   }
 };
 
-// user will be on the redux state at:
-// state.user
 export default userReducer;

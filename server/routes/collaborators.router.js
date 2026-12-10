@@ -1,6 +1,7 @@
 const express = require('express');
 
 const { rejectUnauthenticated } = require('../modules/authentication-middleware');
+const { logDbError } = require('../modules/db-errors');
 const pool = require('../modules/pool');
 const { checkTripAccess, requireTripOwner } = require('../modules/trip-access');
 
@@ -73,7 +74,7 @@ const escapeLikePattern = (value) => {
 const toUser = (row) => ({ id: row.id, username: row.username });
 
 const serverError = (res, label, err) => {
-  console.error(`Error ${label}:`, err);
+  logDbError(`Error ${label}`, err);
   res.status(500).json({ success: false, message: 'Internal server error' });
 };
 

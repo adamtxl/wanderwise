@@ -36,6 +36,9 @@ function Nav() {
             <Link className="navLink" to="/about">
               About
             </Link>
+            <Link className="navLink" to="/user">
+              My Profile
+            </Link>
             <LogOutButton className="navLink" />
             {user.admin === true && (
               <Link className="navLink nav-admin" to="/admin">

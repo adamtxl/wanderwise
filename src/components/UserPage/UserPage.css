@@ -97,6 +97,89 @@
   color: rgba(245, 240, 232, 0.8);
 }
 
+/* Profile forms */
+.up-form .up-card-label {
+  margin-top: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.up-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.9rem;
+}
+.up-field label {
+  color: var(--faint);
+  font-size: 0.78rem;
+}
+
+.up-input {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  color: var(--cream);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 0.85rem;
+  padding: 0.6rem 0.75rem;
+}
+.up-input:focus {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+.up-input[aria-invalid='true'] {
+  border-color: #e07a6a;
+}
+
+.up-hint {
+  color: var(--faint);
+  font-size: 0.72rem;
+  margin: 0;
+}
+
+.up-error {
+  color: #f0a597;
+  font-size: 0.78rem;
+  margin: 0.25rem 0 0;
+}
+
+.up-success {
+  color: var(--gold-lt);
+  font-size: 0.78rem;
+  margin: 0 0 0.75rem;
+  min-height: 1em;
+}
+
+.up-badge {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  padding: 0.1rem 0.5rem;
+  text-transform: uppercase;
+}
+
+.up-form-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.btn-up-primary:disabled,
+.btn-up-ghost:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.btn-up-primary:focus-visible,
+.btn-up-ghost:focus-visible {
+  outline: 2px solid var(--gold-lt);
+  outline-offset: 2px;
+}
+
 .up-actions {
   display: flex;
   flex-direction: column;

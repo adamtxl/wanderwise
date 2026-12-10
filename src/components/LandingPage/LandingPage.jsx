@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
+
+import { isValidEmail, normalizeEmail } from '../../utils/email';
 import './LandingPage.css';
 
 function LandingPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
   const [mode, setMode] = useState('login'); // 'register' | 'login'
   const [loaded, setLoaded] = useState(false);
 
@@ -41,8 +44,19 @@ function LandingPage() {
 
   const handleRegister = (e) => {
     e.preventDefault();
-    if (username && password && email) {
-      dispatch({ type: 'REGISTER', payload: { username, password, email } });
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setEmailError('Email is required.');
+      return;
+    }
+    if (!isValidEmail(normalizeEmail(trimmedEmail))) {
+      setEmailError('Please enter a valid email address, like name@example.com.');
+      return;
+    }
+    setEmailError('');
+
+    if (username && password) {
+      dispatch({ type: 'REGISTER', payload: { username, password, email: trimmedEmail } });
     } else {
       dispatch({ type: 'REGISTRATION_INPUT_ERROR' });
     }
@@ -122,10 +136,12 @@ function LandingPage() {
           </div>
 
           {mode === 'register' ? (
-            <form className="ww-form" onSubmit={handleRegister}>
+            <form className="ww-form" onSubmit={handleRegister} noValidate>
               <p className="ww-form-tagline">Start planning your next adventure.</p>
               {errors.registrationMessage && (
-                <div className="ww-error">{errors.registrationMessage}</div>
+                <div className="ww-error" role="alert">
+                  {errors.registrationMessage}
+                </div>
               )}
               <div className="ww-field">
                 <label>Username</label>
@@ -139,15 +155,23 @@ function LandingPage() {
                 />
               </div>
               <div className="ww-field">
-                <label>Email</label>
+                <label htmlFor="ww-register-email">Email</label>
                 <input
+                  id="ww-register-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="your@email.com"
                   autoComplete="email"
                   required
+                  aria-invalid={emailError ? 'true' : undefined}
+                  aria-describedby={emailError ? 'ww-register-email-error' : undefined}
                 />
+                {emailError && (
+                  <div id="ww-register-email-error" className="ww-error" role="alert">
+                    {emailError}
+                  </div>
+                )}
               </div>
               <div className="ww-field">
                 <label>Password</label>

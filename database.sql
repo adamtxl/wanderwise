@@ -9,8 +9,14 @@ CREATE TABLE "user" (
     first_name character varying(255),
     last_name character varying(255),
     date_created timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
-    email character varying(50),
-    admin boolean NOT NULL DEFAULT false
+    email character varying(254),
+    admin boolean NOT NULL DEFAULT false,
+    -- migrations/004_user_email_profile.sql
+    email_verified_at timestamp with time zone,
+    CONSTRAINT user_email_normalized
+        CHECK (email IS NULL OR (email = lower(btrim(email)) AND email <> '')),
+    CONSTRAINT user_email_verified_requires_email
+        CHECK (email_verified_at IS NULL OR email IS NOT NULL)
 );
 CREATE TABLE trips (
     trip_id SERIAL PRIMARY KEY,
@@ -112,3 +118,27 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, usage_date)
 );
+
+-- migrations/004_user_email_profile.sql
+-- The username UNIQUE above is named user_username_key by default; the API
+-- maps 23505 on it to USERNAME_TAKEN.
+CREATE UNIQUE INDEX user_email_lower_unique
+  ON "user" (lower(email))
+  WHERE email IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION user_email_change_clears_verification()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.email IS DISTINCT FROM OLD.email THEN
+    NEW.email_verified_at := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER user_email_change_clears_verification
+  BEFORE UPDATE ON "user"
+  FOR EACH ROW
+  EXECUTE FUNCTION user_email_change_clears_verification();

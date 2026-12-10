@@ -8,10 +8,10 @@ function* fetchTrips() {
   try {
     console.log('Saga: Fetching trips...');
     const response = yield call(axios.get, '/api/trips');
-    console.log('Saga: Trips fetched:', response.data);
+
     yield put({ type: 'SET_TRIPS', payload: response.data.data });
   } catch (error) {
-    console.error('Saga: Error fetching trips', error);
+    console.error('Saga: Error fetching trips', error?.response?.status);
   }
 }
 
@@ -19,25 +19,21 @@ function* fetchPastTrips() {
   try {
     console.log('Saga: Fetching Past trips...');
     const response = yield call(axios.get, '/api/trips/past');
-    console.log('Saga: Trips fetched:', response.data);
+
     yield put({ type: 'SET_TRIPS', payload: response.data.data });
   } catch (error) {
-    console.error('Saga: Error fetching trips', error);
+    console.error('Saga: Error fetching trips', error?.response?.status);
   }
 }
 
 // Worker saga to fetch a single trip by ID
 function* fetchTripById(action) {
   try {
-    console.log('Fetching trip with ID:', action.payload); // Log the action payload
-
     const response = yield call(axios.get, `/api/trips/${action.payload}`);
-
-    console.log('Trip data received:', response.data); // Log the response data
 
     yield put({ type: 'SET_TRIP_BY_ID', payload: response.data });
   } catch (error) {
-    console.error('Error fetching trip details:', error.message); // Log the error message
+    console.error('Error fetching trip details:', error?.response?.status);
     yield put({ type: 'FETCH_TRIP_BY_ID_ERROR', payload: error.message });
   }
 }
@@ -45,11 +41,11 @@ function* fetchTripById(action) {
 function* createTrip(action) {
   try {
     console.log('Saga: Creating a new trip with category...');
-    const response = yield call(axios.post, '/api/trips', action.payload); // payload should include category_id
-    console.log('Saga: New trip created:', response.data);
+    yield call(axios.post, '/api/trips', action.payload); // payload should include category_id
+
     yield put({ type: 'FETCH_TRIPS' }); // Fetch trips again after creating a new one
   } catch (error) {
-    console.error('Saga: Error creating a new trip', error);
+    console.error('Saga: Error creating a new trip', error?.response?.status);
   }
 }
 
@@ -58,7 +54,7 @@ function* updateTrip(action) {
   try {
     const { trip_id, ...updatedFields } = action.payload;
     const response = yield call(axios.put, `/api/trips/${trip_id}`, updatedFields);
-    console.log('Updating trip at:', `/api/trips/${trip_id}`);
+
     if (response.data.success) {
       yield put({ type: 'UPDATE_TRIP_SUCCESS', payload: response.data.data });
       // Optionally, fetch the updated trip to refresh data
@@ -67,7 +63,7 @@ function* updateTrip(action) {
       yield put({ type: 'UPDATE_TRIP_FAILURE', payload: response.data.message });
     }
   } catch (error) {
-    console.error('Error in updateTrip saga:', error);
+    console.error('Error in updateTrip saga:', error?.response?.status);
     yield put({ type: 'UPDATE_TRIP_FAILURE', payload: error.message });
   }
 }
@@ -78,7 +74,7 @@ function* deleteTrip(action) {
     yield call(axios.delete, `/api/trips/${action.payload}`);
     yield put({ type: 'FETCH_TRIPS' });
   } catch (error) {
-    console.log('Error with deleting trip:', error);
+    console.log('Error with deleting trip:', error?.response?.status);
   }
 }
 

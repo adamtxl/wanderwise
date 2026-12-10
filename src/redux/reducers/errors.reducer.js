@@ -29,8 +29,14 @@ const registrationMessage = (state = '', action) => {
       return '';
     case 'REGISTRATION_SUCCESS':
       return 'Registration successful!'; // Not really used, but you could add a message.
+    case 'REGISTRATION_INPUT_ERROR':
+      return 'Choose a username and password!';
     case 'REGISTRATION_FAILED_DUPLICATE':
       return 'Username already exists. Please choose another one.';
+    case 'REGISTRATION_FAILED_DUPLICATE_EMAIL':
+      return 'That email address is already registered. Use a different email.';
+    case 'REGISTRATION_FAILED_INVALID_EMAIL':
+      return 'Please enter a valid email address.';
     case 'REGISTRATION_FAILED':
       return 'Oops! Something went wrong. Please try again.';
     default:
