@@ -6,10 +6,10 @@ function* fetchPackingList(action) {
   try {
     const { tripId } = action.payload;
     const response = yield call(axios.get, `/api/packing-list/itineraries/${tripId}`);
-    console.log('Response:', response); // Add this line
+
     yield put({ type: 'SET_PACKING_LIST', payload: response.data });
   } catch (error) {
-    console.error('Error fetching packing list:', error);
+    console.error('Error fetching packing list:', error?.response?.status);
   }
 }
 
@@ -20,7 +20,7 @@ function* addPackingListItem(action) {
     // Refresh packing list after the new item has been added
     yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: action.payload.trip_id } }); // Ensure correct property name
   } catch (error) {
-    console.error('Error adding packing list item:', error);
+    console.error('Error adding packing list item:', error?.response?.status);
   }
 }
 
@@ -36,7 +36,7 @@ function* updatePackingListItem(action) {
     // Ensure you are sending the correct trip ID in the payload
     yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: response.data.trip_id } });
   } catch (error) {
-    console.error('Error updating packing list item:', error);
+    console.error('Error updating packing list item:', error?.response?.status);
   }
 }
 
@@ -46,7 +46,7 @@ function* deletePackingListItem(action) {
     yield call(axios.delete, `/api/packing-list/${packinglist_id}`);
     yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: trip_id } }); // Use the correct payload key
   } catch (error) {
-    console.error('Error deleting packing list item:', error);
+    console.error('Error deleting packing list item:', error?.response?.status);
   }
 }
 // Root saga for packing list

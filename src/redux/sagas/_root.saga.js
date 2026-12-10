@@ -9,6 +9,7 @@ import locationSaga from './location.saga';
 import loginSaga from './login.saga';
 import mapItemSaga from './mapItemSaga';
 import packingListSaga from './packingList.saga';
+import profileSaga from './profile.saga';
 import registrationSaga from './registration.saga';
 import tripsSaga from './trip.saga';
 import userSaga from './user.saga';
@@ -25,6 +26,7 @@ export default function* rootSaga() {
     loginSaga(), // login saga is now registered
     registrationSaga(),
     userSaga(),
+    profileSaga(),
     tripsSaga(),
     itinerarySaga(),
     packingListSaga(),

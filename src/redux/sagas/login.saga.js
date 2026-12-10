@@ -1,67 +1,41 @@
 import axios from 'axios';
-import { put, takeLatest } from 'redux-saga/effects';
+import { put, select, takeLatest } from 'redux-saga/effects';
 
-// worker Saga: will be fired on "LOGIN" actions
-function* loginUser(action) {
+const config = {
+  headers: { 'Content-Type': 'application/json' },
+  withCredentials: true,
+};
+
+function* changeSession(action) {
+  const epoch = yield select((state) => state.profile.epoch);
+  const meta = { epoch };
+  if (action.type === 'LOGOUT') {
+    try {
+      yield axios.post('/api/user/logout', {}, config);
+      yield put({ type: 'UNSET_USER', meta });
+    } catch {
+      // The server may still have the session. Ask it for the current user.
+      yield put({ type: 'CHECK_SESSION', meta });
+      if ((yield select((state) => state.profile.epoch)) === epoch) {
+        yield put({ type: 'FETCH_USER' });
+      }
+    }
+    return;
+  }
+
+  yield put({ type: 'CLEAR_LOGIN_ERROR' });
+  const { username, password } = action.payload;
   try {
-    // clear any existing error on the login page
-    yield put({ type: 'CLEAR_LOGIN_ERROR' });
-
-    const config = {
-      headers: { 'Content-Type': 'application/json' },
-      withCredentials: true,
-    };
-
-    // send the action.payload as the body
-    // the config includes credentials which
-    // allow the server session to recognize the user
-    yield axios.post('/api/user/login', action.payload, config);
-
-    // after the user has logged in
-    // get the user information from the server
+    yield axios.post('/api/user/login', { username, password }, config);
+    if ((yield select((state) => state.profile.epoch)) !== epoch) return;
+    yield put({ type: 'CHECK_SESSION', payload: { username }, meta });
     yield put({ type: 'FETCH_USER' });
   } catch (error) {
-    console.log('Error with user login:', error);
-    if (error.response.status === 401) {
-      // The 401 is the error status sent from passport
-      // if user isn't in the database or
-      // if the username and password don't match in the database
-      yield put({ type: 'LOGIN_FAILED' });
-    } else {
-      // Got an error that wasn't a 401
-      // Could be anything, but most common cause is the server is not started
-      yield put({ type: 'LOGIN_FAILED_NO_CODE' });
-    }
+    const type = error.response?.status === 401 ? 'LOGIN_FAILED' : 'LOGIN_FAILED_NO_CODE';
+    yield put({ type, meta });
   }
 }
 
-// worker Saga: will be fired on "LOGOUT" actions
-function* logoutUser(action) {
-  try {
-    const config = {
-      headers: { 'Content-Type': 'application/json' },
-      withCredentials: true,
-    };
-
-    // the config includes credentials which
-    // allow the server session to recognize the user
-    // when the server recognizes the user session
-    // it will end the session
-    yield axios.post('/api/user/logout', config);
-
-    // now that the session has ended on the server
-    // remove the client-side user object to let
-    // the client-side code know the user is logged out
-    yield put({ type: 'UNSET_USER' });
-    console.log('User is logged out');
-  } catch (error) {
-    console.log('Error with user logout:', error);
-  }
+export default function* loginSaga() {
+  yield takeLatest(['LOGIN', 'LOGOUT'], changeSession);
 }
-
-function* loginSaga() {
-  yield takeLatest('LOGIN', loginUser);
-  yield takeLatest('LOGOUT', logoutUser);
-}
-
-export default loginSaga;

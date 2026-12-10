@@ -1,11 +1,18 @@
 import { createStore, applyMiddleware } from 'redux';
-import logger from 'redux-logger';
+import { createLogger } from 'redux-logger';
 import createSagaMiddleware from 'redux-saga';
 
+import { LOG_REDACTION_OPTIONS } from '../utils/redactForLog';
 import rootReducer from './reducers/_root.reducer'; // imports ./redux/reducers/index.js
 import rootSaga from './sagas/_root.saga'; // imports ./redux/sagas/index.js
 
-const sagaMiddleware = createSagaMiddleware();
+const sagaMiddleware = createSagaMiddleware({
+  onError: () => console.error('Unhandled Redux saga error'),
+});
+
+// Development logger. Passwords and email addresses in actions and in the
+// prev/next state are redacted before they are printed (see redactForLog).
+const logger = createLogger(LOG_REDACTION_OPTIONS);
 
 // this line creates an array of all of redux middleware you want to use
 // we don't want a whole ton of console logs in our production code

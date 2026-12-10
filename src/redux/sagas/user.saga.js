@@ -1,31 +1,33 @@
 import axios from 'axios';
-import { put, takeLatest } from 'redux-saga/effects';
+import { put, select, takeLatest } from 'redux-saga/effects';
 
-// worker Saga: will be fired on "FETCH_USER" actions
 function* fetchUser() {
+  const { profile, user } = yield select();
+  if (user.sessionClosed) return;
+  const meta = { epoch: profile.epoch };
+
   try {
-    const config = {
+    const { data } = yield axios.get('/api/user', {
       headers: { 'Content-Type': 'application/json' },
       withCredentials: true,
-    };
-
-    // the config includes credentials which
-    // allow the server session to recognize the user
-    // If a user is logged in, this will return their information
-    // from the server session (req.user)
-    const response = yield axios.get('/api/user', config);
-
-    // now that the session has given us a user object
-    // with an id and username set the client-side user object to let
-    // the client-side code know the user is logged in
-    yield put({ type: 'SET_USER', payload: response.data });
+    });
+    if (user.expectedUsername && data?.username !== user.expectedUsername) {
+      yield put({ type: 'LOGIN_FAILED_NO_CODE', meta });
+      return;
+    }
+    yield put({ type: 'SET_USER', payload: data, meta });
   } catch (error) {
-    console.log('User get request failed', error);
+    // An anonymous startup 401 confirms the existing state. It must not
+    // advance the generation captured by a registration already in flight.
+    if (
+      user.loading ||
+      (error.response?.status === 401 && (user.isAuthenticated || user.expectedUsername))
+    ) {
+      yield put({ type: 'UNSET_USER', meta });
+    }
   }
 }
 
-function* userSaga() {
+export default function* userSaga() {
   yield takeLatest('FETCH_USER', fetchUser);
 }
-
-export default userSaga;

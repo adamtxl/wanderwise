@@ -21,7 +21,7 @@ function* createMapItem(action) {
       type: 'SET_ALERT',
       payload: { message: 'Error creating map item', alert: 'alert-error' },
     });
-    console.log('Error getting map items from server:', error);
+    console.log('Error getting map items from server:', error?.response?.status);
   }
 }
 
@@ -37,7 +37,7 @@ function* fetchMapItems() {
       type: 'SET_ALERT',
       payload: { message: 'Error retrieving map items', alert: 'alert-error' },
     });
-    console.log('Error getting map items from server:', error);
+    console.log('Error getting map items from server:', error?.response?.status);
   }
 }
 

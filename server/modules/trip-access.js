@@ -1,3 +1,4 @@
+const { logDbError } = require('./db-errors');
 const pool = require('./pool');
 
 /*
@@ -43,7 +44,7 @@ const requireAccess = (subquery, label) => (getId) => async (req, res, next) => 
     }
     next();
   } catch (err) {
-    console.error(`Error checking ${label} access:`, err);
+    logDbError(`Error checking ${label} access`, err);
     res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
@@ -83,7 +84,7 @@ const checkTripAccess = async (req, res, next) => {
     req.trip = result.rows[0];
     next();
   } catch (err) {
-    console.error('Error checking Trip access:', err);
+    logDbError('Error checking Trip access', err);
     res.status(500).json({ success: false, message: 'Internal server error' });
   }
 };
