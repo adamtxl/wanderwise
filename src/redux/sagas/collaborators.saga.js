@@ -4,6 +4,7 @@ import { call, delay, put, select, takeEvery, takeLatest } from 'redux-saga/effe
 import {
   ADD_COLLABORATOR,
   ADD_COLLABORATOR_FAILURE,
+  ADD_COLLABORATOR_STARTED,
   ADD_COLLABORATOR_SUCCESS,
   COLLABORATORS_RESET,
   FETCH_COLLABORATORS,
@@ -30,17 +31,22 @@ const errorMessage = (error, fallback) => error?.response?.data?.message || fall
 // reducer can drop responses that no longer match what's on screen.
 export function* fetchCollaborators(action) {
   const { tripId } = action.payload;
+  const { membershipVersion } = yield select(selectPanel);
   try {
     const response = yield call(axios.get, `/api/collaborators/${tripId}`);
     const { owner, collaborators, isOwner } = response.data;
     yield put({
       type: FETCH_COLLABORATORS_SUCCESS,
-      payload: { tripId, owner, collaborators, isOwner },
+      payload: { tripId, membershipVersion, owner, collaborators, isOwner },
     });
   } catch (error) {
     yield put({
       type: FETCH_COLLABORATORS_FAILURE,
-      payload: { tripId, error: errorMessage(error, 'Could not load collaborators.') },
+      payload: {
+        tripId,
+        membershipVersion,
+        error: errorMessage(error, 'Could not load collaborators.'),
+      },
     });
   }
 }
@@ -87,13 +93,9 @@ export function* addCollaborator(action) {
   }
 }
 
-export function* removeCollaborator(pendingRemovals, action) {
+export function* removeCollaborator(action) {
   const { tripId, userId } = action.payload;
-  const key = String(tripId);
-  if (pendingRemovals.has(key)) return;
-  pendingRemovals.set(key, userId);
   try {
-    yield put({ type: REMOVE_COLLABORATOR_STARTED, payload: { tripId, userId } });
     yield call(axios.delete, `/api/collaborators/${tripId}/${userId}`);
     yield put({ type: REMOVE_COLLABORATOR_SUCCESS, payload: { tripId, userId } });
   } catch (error) {
@@ -101,35 +103,52 @@ export function* removeCollaborator(pendingRemovals, action) {
       type: REMOVE_COLLABORATOR_FAILURE,
       payload: { tripId, userId, error: errorMessage(error, 'Could not remove collaborator.') },
     });
-  } finally {
-    pendingRemovals.delete(key);
   }
 }
 
-function* refreshSearch({ payload }) {
-  const { tripId, searchQuery } = yield select(selectPanel);
-  if (sameTrip(tripId, payload.tripId) && isSearchableQuery(searchQuery)) {
+function* refreshAfterMutation({ payload }) {
+  const { tripId, searchQuery, listStatus } = yield select(selectPanel);
+  if (!sameTrip(tripId, payload.tripId)) return;
+  // The mutation updates a loaded list locally. A pending read used the
+  // previous version, and its replacement must also retrieve the owner.
+  if (listStatus === 'loading' || listStatus === 'error') {
+    yield put({ type: FETCH_COLLABORATORS, payload: { tripId } });
+  }
+  if (isSearchableQuery(searchQuery)) {
     yield put({ type: SEARCH_COLLABORATOR_USERS, payload: { tripId, query: searchQuery } });
   }
 }
 
-// Returning to a trip resets the panel, but its DELETE can still be in flight.
-function* restorePendingRemoval(pendingRemovals, { payload }) {
-  const tripId = payload?.tripId;
-  const userId = pendingRemovals.get(String(tripId));
-  if (userId !== undefined) {
-    yield put({ type: REMOVE_COLLABORATOR_STARTED, payload: { tripId, userId } });
-  }
+// A trip can have one add and one removal in flight. Each survives navigation.
+function* watchMutation(requestType, startedType, worker) {
+  const pending = new Map();
+  yield takeEvery(requestType, function* start(action) {
+    const { tripId, userId } = action.payload;
+    const key = String(tripId);
+    if (pending.has(key)) return;
+    pending.set(key, userId);
+    try {
+      yield put({ type: startedType, payload: { tripId, userId } });
+      yield call(worker, action);
+    } finally {
+      pending.delete(key);
+    }
+  });
+  yield takeEvery(COLLABORATORS_RESET, function* restore({ payload }) {
+    const tripId = payload?.tripId;
+    const userId = pending.get(String(tripId));
+    if (userId !== undefined) {
+      yield put({ type: startedType, payload: { tripId, userId } });
+    }
+  });
 }
 
 function* collaboratorsSaga() {
-  const pendingRemovals = new Map();
   yield takeLatest(FETCH_COLLABORATORS, fetchCollaborators);
   yield takeLatest([SEARCH_COLLABORATOR_USERS, COLLABORATORS_RESET], searchUsers);
-  yield takeEvery(ADD_COLLABORATOR, addCollaborator);
-  yield takeEvery(REMOVE_COLLABORATOR, removeCollaborator, pendingRemovals);
-  yield takeEvery(COLLABORATORS_RESET, restorePendingRemoval, pendingRemovals);
-  yield takeEvery([ADD_COLLABORATOR_SUCCESS, REMOVE_COLLABORATOR_SUCCESS], refreshSearch);
+  yield* watchMutation(ADD_COLLABORATOR, ADD_COLLABORATOR_STARTED, addCollaborator);
+  yield* watchMutation(REMOVE_COLLABORATOR, REMOVE_COLLABORATOR_STARTED, removeCollaborator);
+  yield takeEvery([ADD_COLLABORATOR_SUCCESS, REMOVE_COLLABORATOR_SUCCESS], refreshAfterMutation);
 }
 
 export default collaboratorsSaga;

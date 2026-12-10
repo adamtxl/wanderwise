@@ -1,5 +1,4 @@
-// The panel holds one trip at a time. Search responses must also match the
-// active query and the membership version that was current when they began.
+// List and search responses belong to the visit and membership they read.
 
 export const COLLABORATORS_RESET = 'COLLABORATORS_RESET';
 export const FETCH_COLLABORATORS = 'FETCH_COLLABORATORS';
@@ -9,6 +8,7 @@ export const SEARCH_COLLABORATOR_USERS = 'SEARCH_COLLABORATOR_USERS';
 export const SEARCH_COLLABORATOR_USERS_SUCCESS = 'SEARCH_COLLABORATOR_USERS_SUCCESS';
 export const SEARCH_COLLABORATOR_USERS_FAILURE = 'SEARCH_COLLABORATOR_USERS_FAILURE';
 export const ADD_COLLABORATOR = 'ADD_COLLABORATOR';
+export const ADD_COLLABORATOR_STARTED = 'ADD_COLLABORATOR_STARTED';
 export const ADD_COLLABORATOR_SUCCESS = 'ADD_COLLABORATOR_SUCCESS';
 export const ADD_COLLABORATOR_FAILURE = 'ADD_COLLABORATOR_FAILURE';
 export const REMOVE_COLLABORATOR = 'REMOVE_COLLABORATOR';
@@ -59,10 +59,19 @@ const invalidateSearch = (state) => ({
   searchError: null,
 });
 
+const matchesMembership = (state, payload) =>
+  sameTrip(state.tripId, payload.tripId) && payload.membershipVersion === state.membershipVersion;
+
 const matchesSearch = (state, payload) =>
-  sameTrip(state.tripId, payload.tripId) &&
-  payload.query === state.searchQuery &&
-  payload.membershipVersion === state.membershipVersion;
+  matchesMembership(state, payload) && payload.query === state.searchQuery;
+
+const resetPanel = (state, tripId) => ({
+  ...initialState,
+  tripId,
+  pendingTripFetches: state.pendingTripFetches,
+  // A previous visit to this same trip must never share the new visit's version.
+  membershipVersion: state.membershipVersion + 1,
+});
 
 const collaboratorsReducer = (state = initialState, action) => {
   const payload = action.payload || {};
@@ -77,26 +86,17 @@ const collaboratorsReducer = (state = initialState, action) => {
       return { ...state, pendingTripFetches: Math.max(0, state.pendingTripFetches - 1) };
 
     case COLLABORATORS_RESET:
-      return {
-        ...initialState,
-        pendingTripFetches: state.pendingTripFetches,
-        tripId: payload.tripId ?? null,
-      };
+      return resetPanel(state, payload.tripId ?? null);
 
     case FETCH_COLLABORATORS:
       // A fetch for another trip starts that trip from a clean slate.
       if (!sameTrip(payload.tripId, state.tripId)) {
-        return {
-          ...initialState,
-          pendingTripFetches: state.pendingTripFetches,
-          tripId: payload.tripId,
-          listStatus: 'loading',
-        };
+        return { ...resetPanel(state, payload.tripId), listStatus: 'loading' };
       }
       return { ...state, listStatus: 'loading', listError: null };
 
     case FETCH_COLLABORATORS_SUCCESS:
-      if (!sameTrip(payload.tripId, state.tripId)) return state;
+      if (!matchesMembership(state, payload)) return state;
       return {
         ...state,
         owner: payload.owner || null,
@@ -107,7 +107,7 @@ const collaboratorsReducer = (state = initialState, action) => {
       };
 
     case FETCH_COLLABORATORS_FAILURE:
-      if (!sameTrip(payload.tripId, state.tripId)) return state;
+      if (!matchesMembership(state, payload)) return state;
       return { ...state, listStatus: 'error', listError: payload.error };
 
     case SEARCH_COLLABORATOR_USERS: {
@@ -144,7 +144,7 @@ const collaboratorsReducer = (state = initialState, action) => {
         searchError: payload.error,
       };
 
-    case ADD_COLLABORATOR:
+    case ADD_COLLABORATOR_STARTED:
       if (!sameTrip(payload.tripId, state.tripId)) return state;
       return {
         ...state,

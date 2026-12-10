@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 
 import reducer, {
-  ADD_COLLABORATOR,
+  ADD_COLLABORATOR_STARTED,
   ADD_COLLABORATOR_FAILURE,
   ADD_COLLABORATOR_SUCCESS,
   COLLABORATORS_RESET,
@@ -34,7 +34,7 @@ const loadedTrip = (tripId = 10) =>
     { type: FETCH_COLLABORATORS, payload: { tripId } },
     {
       type: FETCH_COLLABORATORS_SUCCESS,
-      payload: { tripId, owner, collaborators: [carl], isOwner: true },
+      payload: { tripId, membershipVersion: 1, owner, collaborators: [carl], isOwner: true },
     },
   ]);
 
@@ -55,7 +55,12 @@ describe('collaborators reducer (mocked database)', () => {
     expect(loaded.isOwner).toBe(true);
 
     const failed = run(
-      [{ type: FETCH_COLLABORATORS_FAILURE, payload: { tripId: 10, error: 'Boom' } }],
+      [
+        {
+          type: FETCH_COLLABORATORS_FAILURE,
+          payload: { tripId: 10, membershipVersion: loading.membershipVersion, error: 'Boom' },
+        },
+      ],
       loading
     );
     expect(failed.listStatus).toBe('error');
@@ -68,7 +73,7 @@ describe('collaborators reducer (mocked database)', () => {
         { type: SEARCH_COLLABORATOR_USERS, payload: { tripId: 10, query: 'new' } },
         {
           type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-          payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+          payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
         },
       ],
       loadedTrip()
@@ -76,7 +81,11 @@ describe('collaborators reducer (mocked database)', () => {
     expect(withSearch.searchResults).toEqual([nora]);
 
     const reset = reducer(withSearch, { type: COLLABORATORS_RESET, payload: { tripId: 20 } });
-    expect(reset).toEqual({ ...initialState, tripId: 20 });
+    expect(reset).toEqual({
+      ...initialState,
+      tripId: 20,
+      membershipVersion: withSearch.membershipVersion + 1,
+    });
   });
 
   it('ignores late list responses for a different trip', () => {
@@ -87,8 +96,14 @@ describe('collaborators reducer (mocked database)', () => {
       ],
       loadedTrip(10)
     );
-    const late = { tripId: 10, owner, collaborators: [carl], isOwner: true };
-    const failure = { tripId: 10, error: 'x' };
+    const late = {
+      tripId: 10,
+      membershipVersion: state.membershipVersion,
+      owner,
+      collaborators: [carl],
+      isOwner: true,
+    };
+    const failure = { tripId: 10, membershipVersion: state.membershipVersion, error: 'x' };
     expect(reducer(state, { type: FETCH_COLLABORATORS_SUCCESS, payload: late })).toBe(state);
     expect(reducer(state, { type: FETCH_COLLABORATORS_FAILURE, payload: failure })).toBe(state);
   });
@@ -96,10 +111,81 @@ describe('collaborators reducer (mocked database)', () => {
   it('treats string and numeric trip ids as the same trip', () => {
     const state = reducer(loadedTrip(10), {
       type: FETCH_COLLABORATORS_SUCCESS,
-      payload: { tripId: '10', owner, collaborators: [], isOwner: false },
+      payload: { tripId: '10', membershipVersion: 1, owner, collaborators: [], isOwner: false },
     });
     expect(state.collaborators).toEqual([]);
   });
+
+  it.each([COLLABORATORS_RESET, FETCH_COLLABORATORS])(
+    'rejects a previous visit’s list success and failure after switching trips with %s',
+    (type) => {
+      const first = loadedTrip(10);
+      const returned = run(
+        [
+          { type, payload: { tripId: 20 } },
+          { type, payload: { tripId: '10' } },
+          { type: FETCH_COLLABORATORS, payload: { tripId: '10' } },
+        ],
+        first
+      );
+      expect(returned.membershipVersion).toBeGreaterThan(first.membershipVersion);
+      const stale = { tripId: 10, membershipVersion: first.membershipVersion };
+      expect(
+        reducer(returned, {
+          type: FETCH_COLLABORATORS_SUCCESS,
+          payload: { ...stale, owner, collaborators: [carl], isOwner: true },
+        })
+      ).toBe(returned);
+      expect(
+        reducer(returned, {
+          type: FETCH_COLLABORATORS_FAILURE,
+          payload: { ...stale, error: 'Previous visit failed' },
+        })
+      ).toBe(returned);
+    }
+  );
+
+  it.each(['add', 'remove'])(
+    'ignores pre-%s list responses before and after a fresh response',
+    (operation) => {
+      const loading = reducer(loadedTrip(), { type: FETCH_COLLABORATORS, payload: { tripId: 10 } });
+      const changes =
+        operation === 'add'
+          ? [{ type: ADD_COLLABORATOR_SUCCESS, payload: { tripId: 10, user: nora } }]
+          : [
+              { type: REMOVE_COLLABORATOR_STARTED, payload: { tripId: 10, userId: carl.id } },
+              { type: REMOVE_COLLABORATOR_SUCCESS, payload: { tripId: 10, userId: carl.id } },
+            ];
+      const changed = run(changes, loading);
+      const snapshot = {
+        tripId: 10,
+        owner,
+        isOwner: true,
+        collaborators: [carl],
+        membershipVersion: loading.membershipVersion,
+      };
+      const updated = reducer(changed, {
+        type: FETCH_COLLABORATORS_SUCCESS,
+        payload: {
+          ...snapshot,
+          membershipVersion: changed.membershipVersion,
+          collaborators: changed.collaborators,
+        },
+      });
+      expect(updated.listStatus).toBe('success');
+      for (const state of [changed, updated]) {
+        expect(reducer(state, { type: FETCH_COLLABORATORS_SUCCESS, payload: snapshot })).toBe(
+          state
+        );
+        expect(
+          reducer(state, {
+            type: FETCH_COLLABORATORS_FAILURE,
+            payload: { ...snapshot, error: 'Late failure' },
+          })
+        ).toBe(state);
+      }
+    }
+  );
 
   it('marks search loading only for 3 or more trimmed characters', () => {
     const base = loadedTrip();
@@ -125,21 +211,21 @@ describe('collaborators reducer (mocked database)', () => {
 
     const found = reducer(searching, {
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     });
     expect(found.searchStatus).toBe('success');
     expect(found.searchResults).toEqual([nora]);
 
     const empty = reducer(searching, {
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [] },
     });
     expect(empty.searchStatus).toBe('success');
     expect(empty.searchResults).toEqual([]);
 
     const failed = reducer(searching, {
       type: SEARCH_COLLABORATOR_USERS_FAILURE,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, error: 'Search failed' },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, error: 'Search failed' },
     });
     expect(failed.searchStatus).toBe('error');
     expect(failed.searchError).toBe('Search failed');
@@ -155,15 +241,15 @@ describe('collaborators reducer (mocked database)', () => {
     );
     const outdated = {
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     };
     const otherTrip = {
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 20, query: 'newb', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 20, query: 'newb', membershipVersion: 1, results: [nora] },
     };
     const outdatedFailure = {
       type: SEARCH_COLLABORATOR_USERS_FAILURE,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, error: 'x' },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, error: 'x' },
     };
     expect(reducer(state, outdated)).toBe(state);
     expect(reducer(state, otherTrip)).toBe(state);
@@ -176,14 +262,14 @@ describe('collaborators reducer (mocked database)', () => {
         { type: SEARCH_COLLABORATOR_USERS, payload: { tripId: 10, query: 'new' } },
         {
           type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-          payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+          payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
         },
       ],
       loadedTrip()
     );
 
     const adding = reducer(searched, {
-      type: ADD_COLLABORATOR,
+      type: ADD_COLLABORATOR_STARTED,
       payload: { tripId: 10, userId: nora.id },
     });
     expect(adding.addStatus).toBe('loading');

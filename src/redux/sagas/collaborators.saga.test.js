@@ -100,7 +100,7 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
     expect(ofType(FETCH_COLLABORATORS_SUCCESS)).toEqual([
       {
         type: FETCH_COLLABORATORS_SUCCESS,
-        payload: { tripId: 10, owner, collaborators: [carl], isOwner: true },
+        payload: { tripId: 10, membershipVersion: 1, owner, collaborators: [carl], isOwner: true },
       },
     ]);
   });
@@ -111,7 +111,10 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
     await flush();
 
     expect(ofType(FETCH_COLLABORATORS_FAILURE)).toEqual([
-      { type: FETCH_COLLABORATORS_FAILURE, payload: { tripId: 10, error: 'Trip not found' } },
+      {
+        type: FETCH_COLLABORATORS_FAILURE,
+        payload: { tripId: 10, membershipVersion: 1, error: 'Trip not found' },
+      },
     ]);
   });
 
@@ -131,6 +134,108 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
     expect(successes[0].payload.tripId).toBe(20);
   });
 
+  it.each(['add', 'remove'])(
+    'recovers the authoritative list when a return visit reads before a pending %s commits',
+    async (operation) => {
+      const adding = operation === 'add';
+      const initialMembers = adding ? [] : [nora];
+      const currentMembers = adding ? [carl, nora] : [carl];
+      const list = (collaborators) => ({ data: { owner, collaborators, isOwner: true } });
+      const mutation = deferred();
+      const otherTrip = deferred();
+      const stale = deferred();
+      const fresh = deferred();
+      axios.get
+        .mockResolvedValueOnce(list(initialMembers))
+        .mockReturnValueOnce(otherTrip.promise)
+        .mockReturnValueOnce(stale.promise)
+        .mockReturnValueOnce(fresh.promise);
+      (adding ? axios.post : axios.delete).mockReturnValueOnce(mutation.promise);
+      const visit = (tripId) => {
+        send({ type: COLLABORATORS_RESET, payload: { tripId } });
+        send({ type: FETCH_COLLABORATORS, payload: { tripId } });
+      };
+
+      visit(10);
+      await flush();
+      send({
+        type: adding ? ADD_COLLABORATOR : REMOVE_COLLABORATOR,
+        payload: { tripId: 10, userId: nora.id },
+      });
+      visit(20);
+      visit('10');
+      mutation.resolve({ data: nora });
+      await flush();
+      stale.resolve(list(initialMembers));
+      await flush();
+      expect(panel.collaborators).toEqual(adding ? [nora] : []);
+      expect(panel.listStatus).toBe('loading');
+      expect(axios.get.mock.calls).toEqual([
+        ['/api/collaborators/10'],
+        ['/api/collaborators/20'],
+        ['/api/collaborators/10'],
+        ['/api/collaborators/10'],
+      ]);
+      fresh.resolve(list(currentMembers));
+      await flush();
+      expect(panel).toMatchObject({
+        listStatus: 'success',
+        owner,
+        isOwner: true,
+        collaborators: currentMembers,
+      });
+    }
+  );
+
+  it('restores a pending add on return and permits another add after it finishes', async () => {
+    const request = deferred();
+    axios.post.mockReturnValueOnce(request.promise).mockResolvedValueOnce({ data: carl });
+    const add = (userId) => send({ type: ADD_COLLABORATOR, payload: { tripId: 10, userId } });
+    add(nora.id);
+    send({ type: COLLABORATORS_RESET, payload: { tripId: 20 } });
+    expect(panel.addStatus).toBe('idle');
+    send({ type: COLLABORATORS_RESET, payload: { tripId: '10' } });
+    expect(panel).toMatchObject({ addStatus: 'loading', addingUserId: nora.id });
+    add(carl.id);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(panel.addingUserId).toBe(nora.id);
+    request.resolve({ data: nora });
+    await flush();
+    expect(panel).toMatchObject({ addStatus: 'success', addedUser: nora, addingUserId: null });
+    add(carl.id);
+    await flush();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    expect(panel.addedUser).toEqual(carl);
+  });
+
+  it('leaves loading when the replacement list request fails and accepts a later retry', async () => {
+    const stale = deferred();
+    const list = { data: { owner, collaborators: [carl, nora], isOwner: true } };
+    axios.get
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValueOnce(apiError('List unavailable'))
+      .mockResolvedValueOnce(list);
+    axios.post.mockResolvedValue({ data: nora });
+    const fetchList = { type: FETCH_COLLABORATORS, payload: { tripId: 10 } };
+    send(fetchList);
+    send({ type: ADD_COLLABORATOR, payload: { tripId: 10, userId: nora.id } });
+    await flush();
+    stale.resolve({ data: { owner, collaborators: [], isOwner: true } });
+    await flush();
+    expect(panel).toMatchObject({
+      listStatus: 'error',
+      listError: 'List unavailable',
+      collaborators: [nora],
+    });
+    send(fetchList);
+    await flush();
+    expect(panel).toMatchObject({
+      listStatus: 'success',
+      listError: null,
+      collaborators: [carl, nora],
+    });
+  });
+
   it('debounces search by about 300 ms before calling the API', async () => {
     axios.get.mockResolvedValue({ data: [nora] });
     send({ type: SEARCH_COLLABORATOR_USERS, payload: { tripId: 10, query: 'new' } });
@@ -147,7 +252,7 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
     expect(ofType(SEARCH_COLLABORATOR_USERS_SUCCESS)).toEqual([
       {
         type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-        payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+        payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
       },
     ]);
   });
@@ -189,7 +294,7 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
     expect(ofType(SEARCH_COLLABORATOR_USERS_SUCCESS)[0].payload).toEqual({
       tripId: 10,
       query: ' new ',
-      membershipVersion: 0,
+      membershipVersion: 1,
       results: [],
     });
   });
@@ -206,7 +311,7 @@ describe('collaborators saga (mocked database, mocked HTTP)', () => {
         payload: {
           tripId: 10,
           query: 'new',
-          membershipVersion: 0,
+          membershipVersion: 1,
           error: 'Search must be 3 to 50 characters',
         },
       },

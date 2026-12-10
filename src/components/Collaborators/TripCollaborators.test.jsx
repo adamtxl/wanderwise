@@ -15,6 +15,7 @@ import TripCollaborators from './TripCollaborators';
 import collaboratorsReducer, {
   ADD_COLLABORATOR,
   ADD_COLLABORATOR_FAILURE,
+  ADD_COLLABORATOR_STARTED,
   ADD_COLLABORATOR_SUCCESS,
   COLLABORATORS_RESET,
   FETCH_COLLABORATORS,
@@ -59,10 +60,13 @@ const setup = (tripId = 10) => {
   };
 };
 
-const loadList = (serverSends, { tripId = 10, collaborators = [carl], isOwner = true } = {}) =>
+const loadList = (
+  serverSends,
+  { tripId = 10, collaborators = [carl], isOwner = true, membershipVersion = 1 } = {}
+) =>
   serverSends({
     type: FETCH_COLLABORATORS_SUCCESS,
-    payload: { tripId, owner, collaborators, isOwner },
+    payload: { tripId, membershipVersion, owner, collaborators, isOwner },
   });
 
 const searchBox = () => screen.queryByRole('searchbox', { name: /search users/i });
@@ -124,7 +128,7 @@ describe('TripCollaborators list (Redux store, mocked database)', () => {
     const { serverSends } = setup();
     serverSends({
       type: FETCH_COLLABORATORS_FAILURE,
-      payload: { tripId: 10, error: 'Trip not found' },
+      payload: { tripId: 10, membershipVersion: 1, error: 'Trip not found' },
     });
 
     expect(screen.getByText('Trip not found')).toBeTruthy();
@@ -234,21 +238,21 @@ describe('TripCollaborators search and add (Redux store, mocked database)', () =
 
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     });
     expect(screen.getByRole('button', { name: 'Add newbie_nora' })).toBeTruthy();
 
     typeQuery('zzz');
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'zzz', membershipVersion: 0, results: [] },
+      payload: { tripId: 10, query: 'zzz', membershipVersion: 1, results: [] },
     });
     expect(screen.getByText('No matching users')).toBeTruthy();
 
     typeQuery('err');
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_FAILURE,
-      payload: { tripId: 10, query: 'err', membershipVersion: 0, error: 'Search failed' },
+      payload: { tripId: 10, query: 'err', membershipVersion: 1, error: 'Search failed' },
     });
     expect(screen.getByText('Search failed')).toBeTruthy();
   });
@@ -261,7 +265,7 @@ describe('TripCollaborators search and add (Redux store, mocked database)', () =
     typeQuery('newb');
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     });
     expect(screen.queryByText('newbie_nora')).toBeNull();
     expect(screen.getByText('Searching…')).toBeTruthy();
@@ -274,13 +278,14 @@ describe('TripCollaborators search and add (Redux store, mocked database)', () =
     typeQuery('new');
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora, newton] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora, newton] },
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Add newbie_nora' }));
     expect(ofType(ADD_COLLABORATOR)).toEqual([
       { type: ADD_COLLABORATOR, payload: { tripId: 10, userId: nora.id } },
     ]);
+    serverSends({ type: ADD_COLLABORATOR_STARTED, payload: { tripId: 10, userId: nora.id } });
     expect(screen.getByText('Adding…')).toBeTruthy();
 
     serverSends({ type: ADD_COLLABORATOR_SUCCESS, payload: { tripId: 10, user: nora } });
@@ -291,9 +296,10 @@ describe('TripCollaborators search and add (Redux store, mocked database)', () =
     expect(screen.getByText('Searching…')).toBeTruthy();
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [newton] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 2, results: [newton] },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add newton' }));
+    serverSends({ type: ADD_COLLABORATOR_STARTED, payload: { tripId: 10, userId: newton.id } });
     serverSends({
       type: ADD_COLLABORATOR_FAILURE,
       payload: { tripId: 10, userId: newton.id, error: 'User is already a collaborator' },
@@ -309,7 +315,7 @@ describe('TripCollaborators trip switching (Redux store, mocked database)', () =
     typeQuery('new');
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     });
     expect(screen.getByText('carl_collab')).toBeTruthy();
     expect(screen.getByText('newbie_nora')).toBeTruthy();
@@ -326,13 +332,13 @@ describe('TripCollaborators trip switching (Redux store, mocked database)', () =
     loadList(serverSends, { tripId: 10 });
     serverSends({
       type: SEARCH_COLLABORATOR_USERS_SUCCESS,
-      payload: { tripId: 10, query: 'new', membershipVersion: 0, results: [nora] },
+      payload: { tripId: 10, query: 'new', membershipVersion: 1, results: [nora] },
     });
     expect(screen.queryByText('carl_collab')).toBeNull();
     expect(screen.queryByText('newbie_nora')).toBeNull();
     expect(screen.getByText(/Loading collaborators/)).toBeTruthy();
 
-    loadList(serverSends, { tripId: 20, collaborators: [] });
+    loadList(serverSends, { tripId: 20, membershipVersion: 2, collaborators: [] });
     expect(screen.getByText('No collaborators yet')).toBeTruthy();
     expect(searchBox().value).toBe('');
   });
