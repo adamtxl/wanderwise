@@ -88,10 +88,20 @@ const checkTripAccess = async (req, res, next) => {
   }
 };
 
+// Allows only the trip's owner through. Run after rejectUnauthenticated and
+// checkTripAccess, which sets req.trip. Members who aren't the owner get 403.
+const requireTripOwner = (req, res, next) => {
+  if (!req.trip || !req.user || req.trip.user_id !== req.user.id) {
+    return res.status(403).json({ success: false, message: 'Only the trip owner can do this' });
+  }
+  next();
+};
+
 module.exports = {
   accessibleTripIds,
   accessibleItineraryIds,
   requireTripAccess,
   requireItineraryAccess,
   checkTripAccess,
+  requireTripOwner,
 };

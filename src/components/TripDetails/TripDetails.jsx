@@ -26,11 +26,15 @@ const getCategoryIcon = (id) => {
   return icons[id] || '✈️';
 };
 
-const TripDetails = ({ user }) => {
+const TripDetails = () => {
   const navigate = useNavigate();
   const dispatch = useDispatch();
   const { tripId } = useParams();
+  const user = useSelector((state) => state.user);
 
+  const tripLoading = useSelector(
+    (state) => state.tripDetailReducer?.loading || state.collaboratorsReducer.pendingTripFetches > 0
+  );
   const trip = useSelector((state) => state.tripDetailReducer?.currentTrip?.data) || {
     trip_id: '',
     trip_name: '',
@@ -59,6 +63,20 @@ const TripDetails = ({ user }) => {
   useEffect(() => {
     setEditedTrip({ ...trip });
   }, [trip.trip_id]);
+
+  // The store can still hold the previous trip while this one loads, so only
+  // trust it once it matches the route. Delete Trip is shown to the owner only.
+  const tripMatchesRoute =
+    trip.trip_id !== '' && trip.trip_id != null && String(trip.trip_id) === String(tripId);
+  const isTripOwner =
+    !tripLoading &&
+    tripMatchesRoute &&
+    user?.id != null &&
+    String(trip.user_id) === String(user.id);
+
+  useEffect(() => {
+    if (!isTripOwner) setShowDeleteConfirm(false);
+  }, [tripId, isTripOwner]);
 
   const categoryName =
     categories?.find((c) => c.category_id === trip.category_id)?.category_name || '';
@@ -292,19 +310,21 @@ const TripDetails = ({ user }) => {
           {/* Collaborators */}
           <div className="td-card">
             <div className="td-card-label">Collaborators</div>
-            <TripCollaborators trip_id={trip.trip_id} />
+            <TripCollaborators trip_id={tripMatchesRoute ? trip.trip_id : null} />
           </div>
 
           {/* Danger zone */}
-          <div className="td-card td-danger-card">
-            <div className="td-card-label td-danger-label">Danger Zone</div>
-            <p className="td-danger-text">
-              Deleting a trip removes all itineraries, packing lists, and data permanently.
-            </p>
-            <button className="btn-td-danger" onClick={handleDeleteClick}>
-              Delete This Trip
-            </button>
-          </div>
+          {isTripOwner && (
+            <div className="td-card td-danger-card">
+              <div className="td-card-label td-danger-label">Danger Zone</div>
+              <p className="td-danger-text">
+                Deleting a trip removes all itineraries, packing lists, and data permanently.
+              </p>
+              <button className="btn-td-danger" onClick={handleDeleteClick}>
+                Delete This Trip
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Right col: Map */}
@@ -341,7 +361,7 @@ const TripDetails = ({ user }) => {
       </div>
 
       {/* ── Delete Confirmation Modal ── */}
-      {showDeleteConfirm && (
+      {isTripOwner && showDeleteConfirm && (
         <div className="td-modal-overlay" onClick={() => setShowDeleteConfirm(false)}>
           <div className="td-modal" onClick={(e) => e.stopPropagation()}>
             <div className="td-modal-icon">⚠️</div>

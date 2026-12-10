@@ -62,6 +62,9 @@ CREATE TABLE collaborators (
   FOREIGN KEY (user_id) REFERENCES "user"(id)
 );
 
+-- One membership per user per trip (see migrations/003_collaborators_unique.sql).
+CREATE UNIQUE INDEX collaborators_trip_id_user_id_key ON collaborators (trip_id, user_id);
+
 
 CREATE TABLE trip_categories (
     category_id SERIAL PRIMARY KEY,
