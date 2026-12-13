@@ -423,6 +423,17 @@
 }
 
 /* ── Responsive ── */
+/* Desktop: widen the page and give the extra space to the trip map. */
+@media (min-width: 1024px) {
+  .td-wrapper {
+    max-width: 1440px;
+  }
+
+  .td-body {
+    grid-template-columns: clamp(320px, 28vw, 400px) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 900px) {
   .td-body {
     grid-template-columns: 1fr;
