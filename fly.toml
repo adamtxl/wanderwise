@@ -1,6 +1,11 @@
 app = "wanderwise-at"
 primary_region = "ord"
 
+# WP-01C: send SIGTERM and allow time for the bounded request
+# drain (10s) plus pool close before force-killing the machine.
+kill_signal = "SIGTERM"
+kill_timeout = 20
+
 [build]
   # Additional build options if needed
 

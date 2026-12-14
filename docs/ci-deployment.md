@@ -142,3 +142,52 @@ same build argument and `FLY_API_TOKEN` secret.
 
 - WP-01C: graceful shutdown and database pool resilience.
 - WP-01D: rollback documentation and non-production rehearsal.
+
+## Graceful shutdown and pool resilience (WP-01C)
+
+- The production image runs `node server/server.js` directly as
+  PID 1 (not via npm), so Fly's SIGTERM reaches the app process.
+  `fly.toml` sets `kill_signal = "SIGTERM"` and
+  `kill_timeout = 20` seconds.
+- On SIGTERM or SIGINT the process stops accepting new requests
+  and a shutdown gate (first middleware, before health/session/
+  routes) returns generic 503 with `Connection: close` for
+  requests arriving on existing keep-alive connections, so no
+  session, auth, or database work starts after shutdown begins.
+  In-flight requests drain for up to 10 seconds, remaining
+  connections are force-closed, the server-close wait is bounded
+  at 2 seconds, and pool close at 3 seconds: a 15 second overall
+  budget, inside Fly's 20 second kill timeout. Neither the
+  server-close callback nor `pool.end()` can prevent exit.
+  Repeated signals during any phase are ignored. Exit code 0
+  means graceful completion; 1 means a deadline forced
+  completion. Process lifecycle lives in
+  `server/modules/shutdown.js`, separate from app construction;
+  the WW-02B.2 `server/app.js` extraction keeps the gate as its
+  first middleware and handler registration in the entry point.
+- Pool bounds (`server/modules/pool-config.js`), tunable by
+  environment: `PGPOOL_MAX` (default 10, max 100, sized for one
+  Fly machine against Neon), `PGPOOL_IDLE_TIMEOUT_MS` (default
+  30000), `PGPOOL_CONNECTION_TIMEOUT_MS` (default 5000). Values
+  must be complete positive integers within safe bounds (timeouts
+  at most Node's 2^31-1 ms timer range); malformed, fractional,
+  negative, zero, or out-of-bounds values fall back to defaults.
+  The
+  connection timeout bounds both connecting and waiting to
+  acquire a client, so stalled acquisition settles with an error
+  and health checks recover instead of remaining unavailable.
+- Idle-client pool errors are logged generically and never crash
+  the process or expose connection details.
+
+### Database TLS decision (separate production decision)
+
+Connections to Neon use TLS with certificate verification
+disabled (`rejectUnauthorized: false`), the pre-existing
+behavior. Traffic is encrypted but the server identity is not
+verified. Setting `DATABASE_SSL_REJECT_UNAUTHORIZED=true`
+enables verification in code, but flipping it in production is
+a separate configuration decision: validate against the Neon
+development branch first, confirm the connection string's
+`sslmode` does not conflict, then set it as a Fly secret and
+watch `/healthz` and logs after deploy. This patch does not
+change production TLS behavior.
