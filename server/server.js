@@ -6,6 +6,13 @@ const path = require('path');
 const cors = require('cors');
 const PORT = process.env.PORT || 8080;
 
+// WP-01B health endpoint, mounted before session/passport so checks
+// need no auth and create no session. WW-02B.2 app.js extraction:
+// move this call into app.js, keeping it before session middleware.
+require('./modules/health').mountHealthRoute(app, {
+  pool: require('./modules/pool'),
+});
+
 // Enable CORS for development (adjust origin if needed)
 app.use(
   cors({

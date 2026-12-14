@@ -15,6 +15,17 @@ primary_region = "ord"
   min_machines_running = 0
   processes = ["app"]
 
+  # WP-01B: proxy health check against the public health endpoint.
+  # Timeout exceeds the endpoint's 2s database bound; grace period
+  # covers machine and database cold start after scale-to-zero.
+  [[http_service.checks]]
+    type = "http"
+    method = "GET"
+    path = "/healthz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "15s"
+
 [[services]]
   protocol = "tcp"
   internal_port = 8080
