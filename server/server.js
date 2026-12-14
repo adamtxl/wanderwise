@@ -6,6 +6,12 @@ const path = require('path');
 const cors = require('cors');
 const PORT = process.env.PORT || 8080;
 
+// WP-01C shutdown gate first: requests arriving after shutdown
+// begins (including on existing keep-alive connections) get a
+// generic 503 before health, session, auth, or database work.
+// WW-02B.2 app.js extraction: keep this as the first middleware.
+app.use(require('./modules/shutdown').shutdownGate);
+
 // WP-01B health endpoint, mounted before session/passport so checks
 // need no auth and create no session. WW-02B.2 app.js extraction:
 // move this call into app.js, keeping it before session middleware.
@@ -76,7 +82,12 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '../build', 'index.html')); // Double-check path
 });
 
-// Start server
-app.listen(PORT, () => {
+// Process lifecycle (WP-01C) stays in this entry point when app
+// construction moves to server/app.js in WW-02B.2.
+const server = app.listen(PORT, () => {
   console.log(`Server listening on port: ${PORT}`);
+});
+require('./modules/shutdown').registerShutdownHandlers({
+  server,
+  pool: require('./modules/pool'),
 });
