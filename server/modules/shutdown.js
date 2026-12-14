@@ -6,7 +6,7 @@
 // arriving on existing keep-alive connections, let in-flight
 // requests drain within a bounded deadline, force-close whatever
 // remains, close the PostgreSQL pool within its own deadline, then
-// exit. Overall budget: 10s drain + 5s pool close = 15s worst
+// exit. Overall budget: 10s drain + 2s server-close + 3s pool = 15s worst
 // case, inside Fly's 20s kill timeout. Neither the server-close
 // callback nor pool.end() can prevent eventual exit. Repeated
 // signals during any phase are ignored safely.
