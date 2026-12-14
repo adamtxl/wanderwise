@@ -80,3 +80,11 @@ jobs:
         run: flyctl deploy --remote-only --build-arg VITE_MAPBOX_TOKEN="${{ secrets.VITE_MAPBOX_TOKEN }}"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      # WP-01B: bounded smoke verification. Runs only after an
+      # actual successful deployment: success() excludes a failed
+      # deploy, and the freshness output excludes a stale skip.
+      # A failed smoke check fails the workflow visibly.
+      - name: Post-deployment smoke check
+        if: success() && steps.freshness.outputs.deploy == 'true'
+        run: bash .github/scripts/smoke-check.sh "https://wanderwise-at.fly.dev/healthz" 12 5

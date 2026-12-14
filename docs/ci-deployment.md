@@ -1,4 +1,4 @@
-# CI and deployment gating (WP-01A)
+# CI, deployment gating, health, and smoke checks (WP-01A/WP-01B)
 
 One workflow, `.github/workflows/ci.yml`, owns both verification and
 deployment. There is no separate deploy workflow, so no independent
@@ -54,6 +54,58 @@ After successful verification on `master`, deployment behavior is
 unchanged from before WP-01A: `flyctl deploy --remote-only` with the
 same build argument and `FLY_API_TOKEN` secret.
 
+## Health endpoint and Fly checks (WP-01B)
+
+- `GET /healthz` is public and mounted before session and passport
+  middleware: no authentication, no session creation, no data
+  mutation.
+- It verifies the app process is serving and PostgreSQL answers
+  `SELECT 1` within a 2 second bound. Healthy returns HTTP 200 with
+  `{"status":"ok"}`; any failure or timeout returns HTTP 503 with
+  `{"status":"unavailable"}`. Responses and logs never contain
+  database details, credentials, stack traces, or configuration.
+  The last result is cached for 5 seconds and concurrent checks
+  share one query, so public traffic cannot amplify into unbounded
+  database load. At most one database operation is ever
+  outstanding: if acquisition or execution stalls, checks return
+  503 at the 2 second deadline without issuing another query, and
+  the gate releases only when the stalled operation settles, after
+  which recovery is automatic. Each operation shares one bounded
+  response promise; after the deadline, checks return 503
+  immediately without attaching new timers or promise reactions,
+  so prolonged stalls do not accumulate retained state.
+- Fly proxy health checks (`[[http_service.checks]]` in `fly.toml`)
+  poll `/healthz` every 15 seconds with a 5 second timeout and a
+  15 second grace period for machine and database cold start.
+- Integration note: the endpoint is isolated in
+  `server/modules/health.js` behind a single `mountHealthRoute`
+  call. The WW-02B.2 `server/app.js` extraction should move that
+  one call into `app.js`, keeping it before session and passport
+  middleware; the mount-order regression test accepts either file.
+- A 503 means the machine is up but the database did not answer in
+  time. Check Neon status and the app logs for the generic
+  `Health check failed` line; details are intentionally not logged.
+
+## Post-deployment smoke check (WP-01B)
+
+- After an actual successful deployment, the workflow runs
+  `.github/scripts/smoke-check.sh` against
+  `https://wanderwise-at.fly.dev/healthz`: up to 12 attempts,
+  5 seconds apart, 10 second per-attempt timeout. This bound covers
+  machine start and database wake without hanging the workflow. An
+  attempt passes only on exactly HTTP 200 with valid JSON whose
+  top-level `status` is `"ok"`, validated with a JSON parser;
+  redirects are not followed and lookalike bodies do not pass.
+- The smoke step runs only when the deploy step succeeded and the
+  freshness check permitted deployment. It never runs after a
+  stale-deployment skip or a failed deployment.
+- A failed smoke check fails the workflow visibly with an error
+  annotation. The deployment itself already completed, so treat a
+  smoke failure as a production health incident: check `/healthz`,
+  Fly machine state, and Neon status first. Rollback automation is
+  WP-01D; until then, reverting on `master` and letting the gated
+  workflow deploy the revert is the supported path.
+
 ## Failure recovery
 
 - **Verification fails on a pull request:** fix the failing step
@@ -88,6 +140,5 @@ same build argument and `FLY_API_TOKEN` secret.
 
 ## Reserved follow-up work
 
-- WP-01B: health checks and post-deployment smoke testing.
 - WP-01C: graceful shutdown and database pool resilience.
 - WP-01D: rollback documentation and non-production rehearsal.
