@@ -7,7 +7,8 @@ lets the frontend post the token back, which sets `"user".email_verified_at`.
 **Status:** implemented and **off by default** behind
 `EMAIL_VERIFICATION_ENABLED`. Production activation is not part of WW-02B.2
 (see [Activation](#11-activation-sequence-and-checklist)). Owner manual
-acceptance (AC-20) is **pending**.
+acceptance (AC-20) is **pending**, and under proposed amendment D1
+(section 14) it is mandatory before activation.
 
 Related: [transactional-email.md](transactional-email.md) (the email service
 this uses) and [user-profile-email.md](user-profile-email.md) (migration 004,
@@ -379,14 +380,20 @@ disposable synthetic database, it is a separately authorized owner procedure
 **Preflight.** 005 requires 004. It raises
 `Migration 005 stopped: migration 004 is missing ... No changes were made.`
 if `"user".email_verified_at` or the `user_email_change_clears_verification`
-trigger is missing. To check by hand first:
+trigger is missing. 005 checks only that the 004 trigger exists; the
+runbook preflight also requires it to be **enabled** (`tgenabled` `O` or `A`;
+a disabled or replica-only trigger would leave a stale `email_verified_at`
+after an email change). To check by hand first:
 
 ```sql
 SELECT
   EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '"user"'::regclass
           AND attname = 'email_verified_at' AND NOT attisdropped) AS has_004_column,
   EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '"user"'::regclass
-          AND tgname = 'user_email_change_clears_verification') AS has_004_trigger;
+          AND tgname = 'user_email_change_clears_verification') AS has_004_trigger,
+  EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '"user"'::regclass
+          AND tgname = 'user_email_change_clears_verification'
+          AND tgenabled IN ('O', 'A')) AS has_004_trigger_enabled;
 ```
 
 **Apply** (one transaction, safe to re-run). On a disposable synthetic
@@ -397,8 +404,13 @@ database, with the same isolated, pinned command form as section 12 (never
 env -i PATH="$PATH" HOME="$HOME" psql -X -h 127.0.0.1 -p 5432 -U <user> -d ww_synth_<name> -v ON_ERROR_STOP=1 -f migrations/005_email_verification.sql
 ```
 
-Production is activation item 2, a separately authorized procedure that is
-not run from this document.
+Development and production use the owner-run procedure in
+[migration-005-runbook.md](migration-005-runbook.md)
+(`scripts/migration-005/migrate-005.sh`). It establishes the application's
+effective database role and refuses unless the migration role matches it,
+requires the 004 trigger to be enabled, bounds locks and statements, and
+checks a data baseline before and after. Production is activation item 2 and
+is separately authorized.
 
 **Post-migration verification:**
 
@@ -450,6 +462,16 @@ the request history; `email_verified_at` values are kept. Re-applying 005
 later starts with empty tables. These steps are exercised only on
 disposable synthetic databases (CMD-PG).
 
+**The feature flag does not control the 005 trigger.** With
+`EMAIL_VERIFICATION_ENABLED` off, no application code reads or writes the
+005 tables, but once 005 is applied the trigger fires on every `UPDATE` that
+changes `"user".email`, whatever the flag says: profile email changes,
+an older application image after a WP-01D rollback, and manual SQL. It runs
+`DELETE FROM email_verification_tokens` with the updating role's
+privileges, so that role must own or be granted the table (the application
+role owns it when it applies 005), and turning the flag off does not stop
+it. If the trigger itself is the problem, the remedy is the rollback.
+
 `database.sql` carries the matching reference definitions (a unit test
 compares them, function bodies and trigger included, with 005).
 
@@ -479,15 +501,19 @@ Each item is an owner action. None was performed in WW-02B.2.
        commit, deploys it, then runs the `/healthz` smoke check
        (docs/ci-deployment.md). Confirm the flag is unset or `false` in Fly
        secrets before merging, and that the smoke check passed after.
-2. [ ] Apply and verify migration 005 in production through a separately
-       authorized procedure (section 9).
+2. [ ] Apply and verify migration 005 in production through the separately
+       authorized procedure in migration-005-runbook.md (development
+       rehearsal first).
 3. [ ] Deploy the WW-02B.3 frontend.
 4. [ ] Configure production email credentials (transactional-email.md) and
        `APP_ORIGIN` (`https://...`).
 5. [ ] Verify the effective client-IP trust boundary in production: Fly
        appends the client address as the rightmost `X-Forwarded-For` entry,
        and the app is reachable only through Fly's proxy (section 7).
-6. [ ] Explicitly authorize setting `EMAIL_VERIFICATION_ENABLED=true`.
+6. [ ] Complete owner manual acceptance AC-20 (section 13) and record the
+       results there. Mandatory: the flag must not be enabled until every
+       AC-20 step has passed (D1, section 14).
+7. [ ] Explicitly authorize setting `EMAIL_VERIFICATION_ENABLED=true`.
 
 ## 12. Tests
 
@@ -497,6 +523,7 @@ Each item is an owner action. None was performed in WW-02B.2.
 | CMD-EV-UNIT   | `server/__tests__/email-verification.test.mjs`     | Mocked database: tokens, issuance, redemption, limits, flag, logging, sweep, guards     |
 | CMD-APP       | `server/__tests__/email-verification.app.test.mjs` | Real `createApp`: order, parser errors, gate ahead of session, IP keys, session effects |
 | CMD-PG        | `server/__tests__/email-verification.pg.test.mjs`  | Real PostgreSQL: migration, trigger, cascade, limits, races, atomicity, sweep           |
+| CMD-MIG-TOOLS | `server/__tests__/migration-005-tools.test.mjs`    | Migration 005 driver refusals, psql failure propagation, pinned hashes, role reporter   |
 
 The mocked tests install throwing `pool.query` / `pool.connect` spies before
 loading any router, inject the session store, passport, `sendEmail` and the
@@ -657,3 +684,72 @@ disposable database and the owner's own inbox.
 | GET /confirm 405, no state change     | pending |      |     |
 | POST /confirm 200, verified           | pending |      |     |
 | Second POST 400 INVALID_TOKEN         | pending |      |     |
+
+## 14. Specification amendments (WW-02B.2): proposed for owner approval
+
+**Status: proposed, awaiting owner approval.** The independent WW-02B.2
+review accepted the implementation for PR preparation with
+`EMAIL_VERIFICATION_ENABLED` disabled and asked for these amendments to be
+prepared for approval. They change the specification so it matches the
+implementation as reviewed; they do not change code. The original task
+definition and earlier reports are unchanged.
+
+**D1. AC-20 is mandatory before activation.** AC-20 (section 13) no longer
+gates merging or deploying WW-02B.2 with the flag off. It gates activation:
+`EMAIL_VERIFICATION_ENABLED` must not be set to `true` in any shared
+environment until every AC-20 step has passed and is recorded in section 13
+(activation item 6). The non-delivery steps were rehearsed on a synthetic
+database (flag on, `EMAIL_DELIVERY=log`); live delivery and rendering remain
+owner-only.
+
+**D2. REQ-19 middleware order, four amendments.** The order in section 1
+replaces REQ-19's list:
+
+1. _Pre-session rejections with the flag on._ `disabledGate` also answers,
+   before the session middleware: `405` for any method but POST on either
+   path, and on `/confirm` the IP limit (`429`) and token validation
+   (`400 INVALID_TOKEN`), reading only `req.body.token` as already parsed.
+   It never reads the session, cookies or the database. REQ-19's "otherwise
+   calls next()" is replaced. Only a POST `/request`, or a POST `/confirm`
+   with a canonical token, reaches the session store.
+2. _Scoped error handler._ A path-scoped `errorHandler` follows the
+   verification router (layer 10b) and turns session, passport or other
+   upstream failures on the two paths into the JSON `500` with both security
+   headers and a redacted log line.
+3. _CORS and OPTIONS._ The CORS layer does not end `OPTIONS` on the two
+   verification paths with its own `204`; those requests get `404` (flag
+   off) or `405` (flag on) with both security headers. Origin and
+   credentials are unchanged on every path.
+4. _WP-01 layers first._ The WP-01C shutdown gate is the first middleware,
+   and `GET /healthz` (WP-01B) follows it, before `cors`, the session and
+   passport. `createApp` takes the shared `pool` for `/healthz`;
+   `server/server.js` keeps `listen` and `registerShutdownHandlers`.
+
+**D3. A-25: eleven parser error types.** `bodyErrorHandler` recognizes the
+eight A-25 types plus the three the installed body-parser and raw-body
+versions also emit: `querystring.parse.rangeError` (the extended urlencoded
+parser's depth limit), `stream.not.readable` and `entity.verify.failed`. A
+test checks the list against the installed sources. Every other error is
+passed on unchanged.
+
+**D4. `map_items_id_seq` ownership: deferred to WP-02B.** `database.sql`
+keeps the sequence without `OWNED BY`, as now. Whether to add
+`ALTER SEQUENCE map_items_id_seq OWNED BY map_items.id;` is decided in
+WP-02B, after a read-only check of production
+(`SELECT pg_get_serial_sequence('map_items', 'id')`). WW-02B.2 makes no
+change.
+
+**D5. Unauthenticated response and APP_ORIGIN hosts.** An unauthenticated
+`POST /request` returns `401` with
+`{"code":"UNAUTHENTICATED","message":"Sign in to continue"}`.
+`APP_ORIGIN` hosts must be ASCII (internationalized names in punycode);
+non-ASCII hosts are rejected, while case, a default `:443` and a trailing `/`
+are normalized.
+
+| Amendment | Decision | Date | By  |
+| --------- | -------- | ---- | --- |
+| D1        | pending  |      |     |
+| D2        | pending  |      |     |
+| D3        | pending  |      |     |
+| D4        | pending  |      |     |
+| D5        | pending  |      |     |
