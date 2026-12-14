@@ -4,8 +4,8 @@ import Map, { Marker, Popup } from 'react-map-gl';
 import { useDispatch, useSelector } from 'react-redux';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { Card } from 'react-bootstrap';
-import bbox from '@turf/bbox';
-import { featureCollection, point } from '@turf/helpers';
+
+import { getTripMapBounds, getValidLocations, parseCoordinate } from './tripMapCoordinates';
 
 // If the file lives in /public/images/Eye_4.png, reference it as an absolute path:
 const eyeMarkerIcon = '/images/Eye_4.png';
@@ -25,22 +25,13 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
   });
 
   const [selectedItinerary, setSelectedItinerary] = useState(null);
+  const [mapLoaded, setMapLoaded] = useState(false);
   const mapRef = useRef(null);
 
-  // Compute bounds from locations
-  const bounds = useMemo(() => {
-    if (!locations.length) return null;
-    const points = featureCollection(
-      locations
-        .filter((l) => l?.latitude && l?.longitude)
-        .map((l) => point([Number(l.longitude), Number(l.latitude)]))
-    );
-    const [minLng, minLat, maxLng, maxLat] = bbox(points);
-    return [
-      [minLng, minLat],
-      [maxLng, maxLat],
-    ];
-  }, [locations]);
+  // Only finite, in-range coordinates may reach Mapbox. Anything else
+  // makes fitBounds throw "Invalid LngLat object: (NaN, NaN)".
+  const validLocations = useMemo(() => getValidLocations(locations), [locations]);
+  const tripMapBounds = useMemo(() => getTripMapBounds(validLocations), [validLocations]);
 
   const cursorFn =
     getCursorProp ??
@@ -61,21 +52,20 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
   const prevBoundsRef = useRef(null);
 
   useEffect(() => {
-    if (!mapRef.current || !bounds) return;
+    if (!mapRef.current || !tripMapBounds) return;
 
-    const [[minLng, minLat], [maxLng, maxLat]] = bounds;
-    const singlePoint = minLng === maxLng && minLat === maxLat;
+    const { bounds, center, isSinglePoint } = tripMapBounds;
 
     // Stringify bounds to detect actual content change
     const boundsKey = bounds.toString();
     const boundsChanged = prevBoundsRef.current !== boundsKey;
     prevBoundsRef.current = boundsKey;
 
-    if (singlePoint) {
+    if (isSinglePoint) {
       setViewState((vs) => ({
         ...vs,
-        longitude: minLng,
-        latitude: minLat,
+        longitude: center.longitude,
+        latitude: center.latitude,
         zoom: 14,
       }));
       return;
@@ -83,10 +73,25 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
 
     // Re-fit whenever bounds actually change with real data
     if (didFitRef.current && !boundsChanged) return;
-    didFitRef.current = true;
 
-    mapRef.current.fitBounds(bounds, { padding: 60, duration: 50 });
-  }, [bounds]);
+    // Padding wider than the map itself also makes fitBounds throw the
+    // same NaN error, so shrink it to fit the container we actually have.
+    const container = mapRef.current.getContainer?.();
+    const width = container?.clientWidth;
+    const height = container?.clientHeight;
+    if ((width !== undefined && width <= 0) || (height !== undefined && height <= 0)) return;
+    const padding =
+      width && height ? Math.max(0, Math.min(60, Math.floor(Math.min(width, height) / 4))) : 60;
+
+    didFitRef.current = true;
+    try {
+      mapRef.current.fitBounds(bounds, { padding, duration: 50 });
+    } catch (error) {
+      // A framing failure should leave the map at its current view, not
+      // take down the whole trip page.
+      console.error('Could not fit trip map to its locations', error);
+    }
+  }, [tripMapBounds, mapLoaded]);
 
   useEffect(() => {
     didFitRef.current = false;
@@ -124,6 +129,11 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
 
   const handleCloseCard = () => setSelectedItinerary(null);
 
+  const selectedLatitude = parseCoordinate(selectedItinerary?.latitude, -90, 90);
+  const selectedLongitude = parseCoordinate(selectedItinerary?.longitude, -180, 180);
+  const hasSelectedLocation =
+    Number.isFinite(selectedLatitude) && Number.isFinite(selectedLongitude);
+
   return (
     <Map
       ref={mapRef}
@@ -131,6 +141,7 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       mapStyle="mapbox://styles/mapbox/streets-v11"
       style={{ width: '100%', height: 800 }}
       viewState={viewState}
+      onLoad={() => setMapLoaded(true)}
       onMoveEnd={(evt) => setViewState(evt.viewState)}
       getCursor={cursorFn}
       touchAction="pan-y" // or "none" if you prefer to disable page scroll on touch
@@ -138,31 +149,31 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       dragRotate={false}
       onResize={() => {}}
     >
-      {Array.isArray(locations) &&
-        locations.map((location, idx) => {
-          const lat = Number(location.latitude);
-          const lng = Number(location.longitude);
-          if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
+      {validLocations.map((location, idx) => {
+        return (
+          <Marker
+            key={location.itinerary_id ?? idx}
+            latitude={location.latitude}
+            longitude={location.longitude}
+            anchor="bottom"
+          >
+            <img
+              src={eyeMarkerIcon}
+              alt="Selection marker"
+              style={{ width: 25, height: 25, cursor: 'pointer' }}
+              onClick={() => {
+                onMarkerClick?.(location);
+                handleMarkerClick(location);
+              }}
+            />
+          </Marker>
+        );
+      })}
 
-          return (
-            <Marker key={idx} latitude={lat} longitude={lng} anchor="bottom">
-              <img
-                src={eyeMarkerIcon}
-                alt="Selection marker"
-                style={{ width: 25, height: 25, cursor: 'pointer' }}
-                onClick={() => {
-                  onMarkerClick?.(location);
-                  handleMarkerClick(location);
-                }}
-              />
-            </Marker>
-          );
-        })}
-
-      {selectedItinerary && (
+      {selectedItinerary && hasSelectedLocation && (
         <Popup
-          longitude={Number(selectedItinerary.longitude)}
-          latitude={Number(selectedItinerary.latitude)}
+          longitude={selectedLongitude}
+          latitude={selectedLatitude}
           closeButton
           closeOnClick={false}
           onClose={handleCloseCard}
