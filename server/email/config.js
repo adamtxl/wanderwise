@@ -80,13 +80,33 @@ function readDeliveryMode(env) {
 }
 
 /**
- * A bare mailbox address: passes the shared isValidEmail check and holds no
- * angle brackets, other address specials, control, format, separator or lone
- * surrogate characters (UNSAFE_IN_ADDRESS).
+ * True when every dot-separated component of the unquoted local part and of
+ * the domain is non-empty: no leading or trailing dot and no '..' on either
+ * side of the '@'. Expects exactly one '@' (isValidEmail checks that first).
+ * @param {string} value
+ */
+function hasNoEmptyComponents(value) {
+  const at = value.indexOf('@');
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  return ![local, domain].some((part) => part.split('.').some((component) => component === ''));
+}
+
+/**
+ * A bare mailbox address: passes the shared isValidEmail check, has no empty
+ * dot-separated component in the local part or the domain
+ * (hasNoEmptyComponents), and holds no angle brackets, other address
+ * specials, control, format, separator or lone surrogate characters
+ * (UNSAFE_IN_ADDRESS).
  * @param {string} value
  */
 function isBareAddress(value) {
-  return isValidEmail(value) && !ADDRESS_SPECIALS.test(value) && !UNSAFE_IN_ADDRESS.test(value);
+  return (
+    isValidEmail(value) &&
+    hasNoEmptyComponents(value) &&
+    !ADDRESS_SPECIALS.test(value) &&
+    !UNSAFE_IN_ADDRESS.test(value)
+  );
 }
 
 /**
@@ -159,7 +179,8 @@ function readQuoted(value, start) {
 /**
  * One addr-spec: a bare address (isBareAddress), or a quoted local part
  * ("john doe"@example.com) followed by a domain that a bare address would
- * accept. Same length limits as isValidEmail.
+ * accept (so empty domain labels are rejected; the quoted local part itself
+ * is not split on dots). Same length limits as isValidEmail.
  * @param {string} value
  */
 function isAddrSpec(value) {

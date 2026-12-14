@@ -1,7 +1,8 @@
 // @ts-check
 // Transactional email service. Sends one email per call and resolves to a
-// result object; it never rejects and never retries. Not wired into
-// server.js or any route. See docs/transactional-email.md.
+// result object; it never rejects and never retries. Its only application
+// caller is server/routes/email-verification.router.js. See
+// docs/transactional-email.md.
 const { createHash } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 
@@ -13,6 +14,13 @@ const { failure } = require('./results');
 const { toSafeJson } = require('./safeJson');
 
 const MAX_SUBJECT_LENGTH = 998;
+// Characters a subject may never contain: every Cc control (C0, which
+// includes CR, LF and tab, DEL and C1) and the explicit bidi embedding,
+// override and isolate controls (U+202A to U+202E, U+2066 to U+2069).
+// Ordinary RTL text, the implicit marks LRM, RLM and ALM, combining marks,
+// ZWJ, ZWNJ and emoji stay allowed.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_IN_SUBJECT = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 // 1 to 256 printable ASCII characters, with no space at either end. Native
 // fetch (Headers) strips leading and trailing whitespace from header values,
 // so ' k' and 'k' would reach Resend as the same key. Such keys are rejected,
@@ -130,16 +138,20 @@ function validateMessage(message) {
   // Same strict bare-address check as the allowlist and EMAIL_SMOKE_TO.
   const normalizedTo = normalizeAddress(to);
   if (normalizedTo === null) return null;
+  // Every part must be well-formed Unicode (no lone surrogates). Templates
+  // repair their input with toWellFormed; a direct caller that skips that is
+  // rejected here, before any transport call.
   if (
     typeof subject !== 'string' ||
     subject.length === 0 ||
+    !subject.isWellFormed() ||
     charLength(subject) > MAX_SUBJECT_LENGTH ||
-    /[\r\n]/.test(subject)
+    UNSAFE_IN_SUBJECT.test(subject)
   ) {
     return null;
   }
-  if (typeof text !== 'string' || text.length === 0) return null;
-  if (html !== undefined && typeof html !== 'string') return null;
+  if (typeof text !== 'string' || text.length === 0 || !text.isWellFormed()) return null;
+  if (html !== undefined && (typeof html !== 'string' || !html.isWellFormed())) return null;
   if (
     idempotencyKey !== undefined &&
     (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))
@@ -321,4 +333,8 @@ async function sendEmail(message, options) {
   return result;
 }
 
-module.exports = { sendEmail, providerIdDigest };
+// readEmailConfig, normalizeAddress and toSafeJson are re-exported so that the
+// one application caller (server/routes/email-verification.router.js) can
+// preflight the configuration, check a recipient and encode its log line while
+// loading nothing from server/email except this module and its template.
+module.exports = { sendEmail, providerIdDigest, readEmailConfig, normalizeAddress, toSafeJson };

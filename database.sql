@@ -2,6 +2,10 @@
 -- You must use double quotes in every query that user is in:
 -- ex. SELECT * FROM "user";
 -- Otherwise you will have errors!
+-- The id default uses this sequence (named after the table's original name,
+-- "users"), so it is declared first.
+CREATE SEQUENCE IF NOT EXISTS users_user_id_seq;
+
 CREATE TABLE "user" (
     id integer DEFAULT nextval('users_user_id_seq'::regclass) PRIMARY KEY,
     username character varying(255) NOT NULL UNIQUE,
@@ -42,6 +46,16 @@ CREATE TABLE itinerary (
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE items (
+    item_id SERIAL PRIMARY KEY,
+    item_name character varying(255) NOT NULL,
+    category character varying(50) DEFAULT 'summer'::character varying,
+    user_id integer REFERENCES "user"(id) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- packinglist_id's default uses this sequence, so it is declared first.
+CREATE SEQUENCE IF NOT EXISTS packinglist_item_id_seq;
+
 CREATE TABLE packinglist (
     packinglist_id integer DEFAULT nextval('packinglist_item_id_seq'::regclass) PRIMARY KEY,
     item_name character varying(255),
@@ -50,13 +64,6 @@ CREATE TABLE packinglist (
     day date,
     item_id integer REFERENCES items(item_id) ON DELETE CASCADE ON UPDATE CASCADE,
     trip_id integer REFERENCES trips(trip_id) ON DELETE CASCADE ON UPDATE CASCADE
-);
-
-CREATE TABLE items (
-    item_id SERIAL PRIMARY KEY,
-    item_name character varying(255) NOT NULL,
-    category character varying(50) DEFAULT 'summer'::character varying,
-    user_id integer REFERENCES "user"(id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 CREATE TABLE collaborators (
@@ -102,6 +109,43 @@ VALUES
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- map_items as it exists in production (read-only catalog metadata recovered
+-- by the owner, 2026-12-11). Not an identity column: id defaults to this
+-- sequence, so it is declared first. Ownership and the sequence's current
+-- value are environment-specific and are not part of the reference schema.
+CREATE SEQUENCE map_items_id_seq
+    AS integer
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 2147483647
+    START WITH 1
+    CACHE 1
+    NO CYCLE;
+
+CREATE TABLE map_items (
+    id integer NOT NULL DEFAULT nextval('map_items_id_seq'::regclass),
+    title character varying(250) NOT NULL,
+    description character varying(250) NOT NULL,
+    longitude numeric NOT NULL,
+    latitude numeric NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT map_items_pkey PRIMARY KEY (id)
+);
+
+-- testtable as it exists in production (read-only catalog metadata recovered
+-- by the owner, 2026-12-11). Used by upload.router.js and
+-- map.update.router.js. The identity sequence uses standard PostgreSQL
+-- integer identity defaults: production's sequence settings were not
+-- retrieved. The primary key creates testtable_pkey; no other index exists.
+CREATE TABLE testtable (
+    id integer GENERATED ALWAYS AS IDENTITY NOT NULL,
+    name text,
+    description text,
+    latitude numeric,
+    longitude numeric,
+    CONSTRAINT testtable_pkey PRIMARY KEY (id)
+);
+
 CREATE TABLE itinerary_map_items (
     itinerary_id INTEGER REFERENCES itinerary(itinerary_id) ON DELETE CASCADE,
     map_item_id INTEGER REFERENCES map_items(id) ON DELETE CASCADE,
@@ -142,3 +186,53 @@ CREATE TRIGGER user_email_change_clears_verification
   BEFORE UPDATE ON "user"
   FOR EACH ROW
   EXECUTE FUNCTION user_email_change_clears_verification();
+
+-- migrations/005_email_verification.sql
+CREATE TABLE email_verification_tokens (
+  user_id    integer      PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  token_hash bytea        NOT NULL
+    CONSTRAINT email_verification_tokens_hash_length CHECK (octet_length(token_hash) = 32),
+  email      varchar(254) NOT NULL,
+  created_at timestamptz  NOT NULL DEFAULT now(),
+  expires_at timestamptz  NOT NULL,
+  CONSTRAINT email_verification_tokens_expiry
+    CHECK (expires_at > created_at AND expires_at <= created_at + interval '30 minutes')
+);
+
+CREATE UNIQUE INDEX email_verification_tokens_token_hash_key
+  ON email_verification_tokens (token_hash);
+
+CREATE INDEX email_verification_tokens_expires_at_idx
+  ON email_verification_tokens (expires_at);
+
+CREATE TABLE email_verification_requests (
+  id           bigserial   PRIMARY KEY,
+  user_id      integer     NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  requested_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX email_verification_requests_user_id_requested_at_idx
+  ON email_verification_requests (user_id, requested_at);
+
+CREATE INDEX email_verification_requests_requested_at_idx
+  ON email_verification_requests (requested_at);
+
+CREATE OR REPLACE FUNCTION email_verification_tokens_clear_on_email_change()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  DELETE FROM email_verification_tokens WHERE user_id = NEW.id;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER user_email_change_clears_verification_tokens
+  AFTER UPDATE OF email ON "user"
+  FOR EACH ROW
+  WHEN (OLD.email IS DISTINCT FROM NEW.email)
+  EXECUTE FUNCTION email_verification_tokens_clear_on_email_change();
+
+REVOKE ALL ON TABLE email_verification_tokens FROM PUBLIC;
+REVOKE ALL ON TABLE email_verification_requests FROM PUBLIC;
+REVOKE ALL ON SEQUENCE email_verification_requests_id_seq FROM PUBLIC;

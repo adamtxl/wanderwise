@@ -3,6 +3,9 @@ const { rejectUnauthenticated } = require('../modules/authentication-middleware'
 const { logDbError, sendDbError } = require('../modules/db-errors');
 const { charLength, normalizeEmail, isValidEmail } = require('../modules/email');
 const encryptLib = require('../modules/encryption');
+// A shared browser cookie can change accounts while this tab still shows the
+// previous profile. The header is a precondition only. SQL always uses req.user.id.
+const { requireExpectedAccount } = require('../modules/expected-account');
 const { passwordAttemptLimiter } = require('../modules/password-attempts');
 const pool = require('../modules/pool');
 const userStrategy = require('../strategies/user.strategy');
@@ -72,21 +75,6 @@ router.get('/profile', rejectUnauthenticated, async (req, res) => {
     res.status(500).json(errorBody('SERVER_ERROR', 'Something went wrong'));
   }
 });
-
-// A shared browser cookie can change accounts while this tab still shows the
-// previous profile. The header is a precondition only. SQL always uses req.user.id.
-function requireExpectedAccount(req, res, next) {
-  const expected = req.get('X-Expected-User-Id');
-  if (expected === undefined) {
-    return res
-      .status(428)
-      .json(errorBody('ACCOUNT_REQUIRED', 'Reload your profile before saving.'));
-  }
-  if (expected !== String(req.user.id)) {
-    return res.status(412).json(errorBody('ACCOUNT_CHANGED', 'The signed-in account has changed.'));
-  }
-  next();
-}
 
 // Updates first and last name only. Other body fields are ignored.
 router.put('/profile', rejectUnauthenticated, requireExpectedAccount, async (req, res) => {

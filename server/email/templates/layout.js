@@ -15,22 +15,64 @@ function textToHtml(value) {
   return escapeHtml(toWellFormed(value)).replace(/\r\n|\r|\n/g, '<br>');
 }
 
+// An action URL: an absolute http(s) URL of printable ASCII only, so it can
+// neither break out of an attribute after escaping nor span lines in text.
+const ACTION_URL = /^https?:\/\/[\x21-\x7e]+$/;
+
+/**
+ * Validates the optional action. Throws a TypeError for a malformed one, so
+ * a template bug can never produce a link with another scheme.
+ * @param {unknown} action
+ * @returns {{ label: string, url: string } | null}
+ */
+function readAction(action) {
+  if (action === undefined || action === null) return null;
+  if (typeof action !== 'object') throw new TypeError('action must be an object');
+  const { label, url } = /** @type {Record<string, unknown>} */ (action);
+  if (typeof label !== 'string' || label.trim() === '') {
+    throw new TypeError('action label must be a non-empty string');
+  }
+  if (typeof url !== 'string' || !ACTION_URL.test(url)) {
+    throw new TypeError('action url must be an http(s) URL');
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new TypeError('action url must be an http(s) URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new TypeError('action url must be an http(s) URL');
+  }
+  return { label, url };
+}
+
 /**
  * @param {{
  *   title: string,
  *   heading: string,
  *   paragraphs: string[],
  *   footer: string,
- * }} content plain text only; never pass pre-built HTML
+ *   action?: { label: string, url: string },
+ * }} content plain text only; never pass pre-built HTML. The optional action
+ *   renders a link button after the paragraphs (HTML) and the URL on its own
+ *   line (text). Without it the output is unchanged.
  * @returns {{ html: string, text: string }}
  */
-function renderLayout({ title, heading, paragraphs, footer }) {
-  const body = paragraphs
+function renderLayout({ title, heading, paragraphs, footer, action }) {
+  const link = readAction(action);
+  let body = paragraphs
     .map(
       (paragraph) =>
         `<p style="${FONT}margin:0 0 16px;font-size:15px;line-height:1.6;color:#243b35;">${textToHtml(paragraph)}</p>`
     )
     .join('\n');
+  if (link) {
+    const href = escapeHtml(link.url);
+    body += `
+<p style="${FONT}margin:8px 0 24px;"><a href="${href}" style="${FONT}display:inline-block;padding:12px 20px;background-color:#1f6f5c;border-radius:6px;color:#ffffff;font-size:15px;font-weight:bold;text-decoration:none;">${textToHtml(link.label)}</a></p>
+<p style="${FONT}margin:0 0 16px;font-size:13px;line-height:1.5;color:#6b7c76;word-break:break-all;">${href}</p>`;
+  }
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -62,6 +104,7 @@ ${body}
     toWellFormed(heading),
     '',
     ...paragraphs.flatMap((p) => [toWellFormed(p), '']),
+    ...(link ? [`${toWellFormed(link.label)}:`, link.url, ''] : []),
     '--',
     toWellFormed(footer),
     '',
