@@ -40,6 +40,21 @@ The router file is the only file outside `server/email` that loads
 
 ### Middleware order (`server/app.js`)
 
+Two WP-01 layers come before everything below:
+
+- the WP-01C shutdown gate (`server/modules/shutdown.js`), first of all, so
+  requests that arrive after SIGTERM get a generic 503 before any health,
+  session, auth or database work;
+- `GET /healthz` (WP-01B, `mountHealthRoute` from `server/modules/health.js`),
+  before `cors`, the session and passport, so health checks need no auth and
+  create no session.
+
+`createApp` takes the shared `pool` for `/healthz` and an optional
+`shutdownGate` (default: the module-level gate). `server/server.js` keeps the
+process lifecycle: it passes the one shared pool to `createApp` and to the
+verification router, calls `app.listen`, then
+`registerShutdownHandlers({ server, pool })`.
+
 1. `cors` (origin `http://localhost:5173`, credentials, unchanged), except
    that it does not end `OPTIONS` on the verification paths itself (below)
 2. `express.json()`
@@ -460,6 +475,10 @@ page must:
 Each item is an owner action. None was performed in WW-02B.2.
 
 1. [ ] Deploy the backend with `EMAIL_VERIFICATION_ENABLED` unset or `false`.
+       Since WP-01A, merging to `master` is the deployment: CI verifies the
+       commit, deploys it, then runs the `/healthz` smoke check
+       (docs/ci-deployment.md). Confirm the flag is unset or `false` in Fly
+       secrets before merging, and that the smoke check passed after.
 2. [ ] Apply and verify migration 005 in production through a separately
        authorized procedure (section 9).
 3. [ ] Deploy the WW-02B.3 frontend.

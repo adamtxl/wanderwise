@@ -1,19 +1,38 @@
 name: CI
 
+# WP-01A: verification gates deployment.
+# Pull requests run verification only and never receive deployment
+# credentials. A push to master deploys only after the verify job
+# succeeds for that exact commit, in this same workflow run.
+# See docs/ci-deployment.md.
+
 on:
   pull_request:
   push:
     branches:
       - master
 
+permissions:
+  contents: read
+
+# Serialize runs per ref so master deployments cannot overtake each
+# other. Pull request runs may cancel superseded verification.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
+  verify:
     name: Install, lint, test, build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
 
-      - uses: actions/setup-node@v4
+      # actions/setup-node v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
           cache: npm
@@ -22,6 +41,50 @@ jobs:
 
       - run: npm run lint
 
-      - run: npm test -- run --passWithNoTests
+      # Zero discovered tests must fail verification.
+      - run: npm test -- run
 
       - run: npm run build
+
+  deploy:
+    name: Deploy app
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # Serialize deployments; never cancel one already in progress.
+    concurrency:
+      group: fly-deploy-master
+      cancel-in-progress: false
+    steps:
+      # actions/checkout v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Confirm exact verified commit
+        run: test "$(git rev-parse HEAD)" = "${{ github.sha }}"
+
+      # superfly/flyctl-actions setup-flyctl, master as of 2026-12-14
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+
+      # Immediately before deploying, confirm this run's commit is
+      # still current master HEAD. A historical rerun of an older
+      # commit skips deployment with a visible warning; if remote
+      # HEAD cannot be determined the step fails closed.
+      - name: Check deployment freshness
+        id: freshness
+        run: bash .github/scripts/check-deploy-freshness.sh "${{ github.sha }}" origin master
+
+      - name: Deploy to Fly
+        if: steps.freshness.outputs.deploy == 'true'
+        run: flyctl deploy --remote-only --build-arg VITE_MAPBOX_TOKEN="${{ secrets.VITE_MAPBOX_TOKEN }}"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      # WP-01B: bounded smoke verification. Runs only after an
+      # actual successful deployment: success() excludes a failed
+      # deploy, and the freshness output excludes a stale skip.
+      # A failed smoke check fails the workflow visibly.
+      - name: Post-deployment smoke check
+        if: success() && steps.freshness.outputs.deploy == 'true'
+        run: bash .github/scripts/smoke-check.sh "https://wanderwise-at.fly.dev/healthz" 12 5

@@ -2,6 +2,8 @@
 // pieces and listens; tests call createApp with injected pieces.
 //
 // Middleware order (keep it exactly):
+//  0a. shutdown gate (WP-01C): first, before any other work
+//  0b. GET /healthz (WP-01B): before cors, session and passport
 //  1. cors                 7. trust proxy (production only)
 //  2. express.json         8. session
 //  3. express.urlencoded   9. passport.initialize, passport.session
@@ -11,6 +13,10 @@
 //                             (both path-scoped)
 //                         11. the existing routers
 //                         12. catch-all GET serving index.html
+//
+// The process lifecycle (listen, registerShutdownHandlers) stays in
+// server/server.js. The gate here and the handlers there share the
+// module-level shutdownState in ./modules/shutdown.
 //
 // 4 and 5 sit before static files and the session middleware, so with
 // EMAIL_VERIFICATION_ENABLED off a verification request never reaches the
@@ -29,6 +35,8 @@ const path = require('path');
 const cors = require('cors');
 const express = require('express');
 
+const { mountHealthRoute } = require('./modules/health');
+const { shutdownGate: defaultShutdownGate } = require('./modules/shutdown');
 const collaboratorsRouter = require('./routes/collaborators.router');
 const itineraryRouter = require('./routes/itinerary.router');
 const itineraryMapItemsRouter = require('./routes/itineraryMapItemsRouter');
@@ -63,11 +71,27 @@ const DEFAULT_BUILD_DIR = path.join(__dirname, '../build');
  *     disabledGate: Function,
  *     errorHandler: Function,
  *   },
+ *   pool: { query: Function },
+ *   shutdownGate?: Function,
  *   buildDir?: string,
  * }} options
+ *
+ * pool is the shared pool (./modules/pool); /healthz queries it.
+ * shutdownGate defaults to the module-level gate whose state
+ * registerShutdownHandlers sets; tests may inject their own.
  */
-function createApp({ env, sessionMiddleware, passport, emailVerification, buildDir } = {}) {
+function createApp({
+  env,
+  sessionMiddleware,
+  passport,
+  emailVerification,
+  pool,
+  shutdownGate = defaultShutdownGate,
+  buildDir,
+} = {}) {
   if (!env || typeof env !== 'object') throw new TypeError('createApp needs env');
+  if (!pool || typeof pool.query !== 'function') throw new TypeError('createApp needs pool');
+  if (typeof shutdownGate !== 'function') throw new TypeError('createApp needs shutdownGate');
   if (typeof sessionMiddleware !== 'function') {
     throw new TypeError('createApp needs sessionMiddleware');
   }
@@ -86,6 +110,15 @@ function createApp({ env, sessionMiddleware, passport, emailVerification, buildD
   const staticDir = buildDir ?? DEFAULT_BUILD_DIR;
 
   const app = express();
+
+  // WP-01C shutdown gate first: requests arriving after shutdown
+  // begins (including on existing keep-alive connections) get a
+  // generic 503 before health, session, auth, or database work.
+  app.use(shutdownGate);
+
+  // WP-01B health endpoint, before session/passport so checks need
+  // no auth and create no session.
+  mountHealthRoute(app, { pool });
 
   // Enable CORS for development (adjust origin if needed)
   const corsMiddleware = cors({

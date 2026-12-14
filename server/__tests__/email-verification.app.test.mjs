@@ -54,6 +54,7 @@ const session = require('express-session');
 const { createApp, DEFAULT_BUILD_DIR, EMAIL_VERIFICATION_PATH } = require('../app.js');
 const verification = require('../modules/email-verification.js');
 const { createEmailVerificationRouter } = require('../routes/email-verification.router.js');
+const { createShutdownGate } = require('../modules/shutdown.js');
 const EXISTING_ROUTERS = [
   ['/api/user', require('../routes/user.router.js')],
   ['/api/trips', require('../routes/trip.router.js')],
@@ -185,7 +186,28 @@ function fakeSession() {
   return { store, middleware, calls, storeCalls, resetCounts };
 }
 
-async function harness({ env = baseEnv(), users = [1, 2, 3, 4], buildDir } = {}) {
+// A synthetic pool for /healthz only (WP-01B). It never reaches a database.
+function fakeHealthPool({ healthy = true } = {}) {
+  const queries = [];
+  return {
+    queries,
+    query: vi.fn(async (q) => {
+      queries.push(q);
+      if (!healthy) throw new Error('synthetic health failure');
+      return { rows: [{ '?column?': 1 }] };
+    }),
+  };
+}
+
+async function harness({
+  env = baseEnv(),
+  users = [1, 2, 3, 4],
+  buildDir,
+  healthPool = fakeHealthPool(),
+} = {}) {
+  // A per-harness shutdown state, so flipping it never touches the
+  // module-level state that registerShutdownHandlers uses.
+  const shutdownState = { shuttingDown: false };
   const db = createFakeDb();
   for (const id of users) db.addUser(id, { email: addressFor(id) });
   const sent = [];
@@ -218,6 +240,8 @@ async function harness({ env = baseEnv(), users = [1, 2, 3, 4], buildDir } = {})
     sessionMiddleware: sess.middleware,
     passport: pp.passport,
     emailVerification: ev,
+    pool: healthPool,
+    shutdownGate: createShutdownGate(shutdownState),
     buildDir: dir,
   });
   const server = await listen(app);
@@ -264,6 +288,8 @@ async function harness({ env = baseEnv(), users = [1, 2, 3, 4], buildDir } = {})
     call,
     login,
     issue,
+    healthPool,
+    shutdownState,
   };
 }
 
@@ -340,6 +366,8 @@ describe('middleware order (REQ-19, AC-24)', () => {
     expect(labels).toEqual([
       'query',
       'expressInit',
+      'shutdownGate',
+      'catchAll:get:/healthz',
       'corsExceptVerificationPreflight',
       'jsonParser',
       'urlencodedParser',
@@ -412,6 +440,149 @@ describe('middleware order (REQ-19, AC-24)', () => {
     expect(code).toContain('process.env.PORT || 8080');
     expect(code).toContain('console.log(`Server listening on port: ${PORT}`)');
   });
+
+  it('server.js keeps the WP-01C lifecycle and passes the one shared pool', () => {
+    const source = fs.readFileSync(path.join(SERVER_DIR, 'server.js'), 'utf8');
+    const code = source.replace(/^\s*\/\/.*$/gm, '');
+    expect(code).toContain("const pool = require('./modules/pool');");
+    expect(code.match(/require\('\.\/modules\/pool'\)/g)).toHaveLength(1);
+    expect(code).toMatch(/createEmailVerificationRouter\(\{ pool, env: process\.env \}\)/);
+    const createCall = code.slice(code.indexOf('createApp({'));
+    expect(createCall.slice(0, createCall.indexOf('});'))).toMatch(/\n\s*pool,\n/);
+    const listenAt = code.indexOf('const server = app.listen(');
+    const registerAt = code.indexOf('registerShutdownHandlers({ server, pool });');
+    expect(listenAt).toBeGreaterThan(-1);
+    expect(registerAt).toBeGreaterThan(listenAt);
+  });
+});
+
+// ===========================================================================
+describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
+  const shutdown = require('../modules/shutdown.js');
+
+  const layerNames = (app) =>
+    app._router.stack.map((l) => (l.route ? `route:${l.route.path}` : l.name));
+
+  it('mounts the shutdown gate first and /healthz before cors and the session', async () => {
+    const h = await harness();
+    const names = layerNames(h.app);
+    // query and expressInit are Express 4's own layers.
+    expect(names.slice(0, 5)).toEqual([
+      'query',
+      'expressInit',
+      'shutdownGate',
+      'route:/healthz',
+      'corsExceptVerificationPreflight',
+    ]);
+    expect(names.indexOf('route:/healthz')).toBeLessThan(names.indexOf('injectedSession'));
+  });
+
+  it('defaults to the module-level gate that registerShutdownHandlers drives', () => {
+    const app = createApp({
+      env: baseEnv(),
+      sessionMiddleware: (req, res, next) => next(),
+      passport: { initialize: () => (q, s, n) => n(), session: () => (q, s, n) => n() },
+      emailVerification: createEmailVerificationRouter({
+        pool: createFakeDb().pool,
+        sendEmail: async () => ({ ok: true }),
+        env: baseEnv(),
+        transport: () => {
+          throw new Error('never');
+        },
+      }),
+      pool: fakeHealthPool(),
+    });
+    expect(app._router.stack[2].handle).toBe(shutdown.shutdownGate);
+    expect(shutdown.shutdownState.shuttingDown).toBe(false);
+  });
+
+  it('createApp refuses to build without a pool or with a bad gate', () => {
+    const base = {
+      env: baseEnv(),
+      sessionMiddleware: () => {},
+      passport: { initialize: () => {}, session: () => {} },
+      emailVerification: {
+        router() {},
+        bodyErrorHandler() {},
+        disabledGate() {},
+        errorHandler() {},
+      },
+    };
+    expect(() => createApp(base)).toThrow(/createApp needs pool/);
+    expect(() => createApp({ ...base, pool: {} })).toThrow(/createApp needs pool/);
+    expect(() => createApp({ ...base, pool: fakeHealthPool(), shutdownGate: null })).toThrow(
+      /createApp needs shutdownGate/
+    );
+  });
+
+  for (const flag of ['false', 'true']) {
+    it(`GET /healthz answers without session, passport or cookies (flag ${flag})`, async () => {
+      const h = await harness({ env: baseEnv({ EMAIL_VERIFICATION_ENABLED: flag }) });
+      const res = await h.call({
+        method: 'GET',
+        path: '/healthz',
+        headers: { Origin: 'http://localhost:5173' },
+      });
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.text)).toEqual({ status: 'ok' });
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['set-cookie']).toBeUndefined();
+      expect(h.sess.calls).toEqual([]);
+      expect(h.sess.storeCalls()).toBe(0);
+      expect(h.healthPool.query).toHaveBeenCalledTimes(1);
+      expect(h.healthPool.queries[0].text).toBe('SELECT 1');
+      expect(realPoolCalls).toEqual({ query: 0, connect: 0 });
+      zeroEffects(h);
+    });
+  }
+
+  it('GET /healthz returns a generic 503 when the database check fails', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const h = await harness({ healthPool: fakeHealthPool({ healthy: false }) });
+      const res = await h.call({ method: 'GET', path: '/healthz' });
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.text)).toEqual({ status: 'unavailable' });
+      expect(res.text).not.toMatch(/synthetic health failure/);
+      expect(h.sess.calls).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  const GATED = [
+    ['GET', '/healthz', {}],
+    ['POST', '/api/user/email-verification/request', { json: {} }],
+    ['POST', '/api/user/email-verification/confirm', { json: { token: 'A'.repeat(43) } }],
+    ['OPTIONS', '/api/user/email-verification/request', {}],
+    ['GET', '/api/trips', {}],
+    ['GET', '/index.html', {}],
+    ['GET', '/some/spa/route', {}],
+  ];
+  for (const flag of ['false', 'true']) {
+    for (const [method, reqPath, extra] of GATED) {
+      it(`once shutting down, ${method} ${reqPath} gets 503 before any other work (flag ${flag})`, async () => {
+        const h = await harness({ env: baseEnv({ EMAIL_VERIFICATION_ENABLED: flag }) });
+        h.shutdownState.shuttingDown = true;
+        const res = await h.call({
+          method,
+          path: reqPath,
+          headers: { Origin: 'http://localhost:5173' },
+          ...extra,
+        });
+        expect(res.status).toBe(503);
+        expect(JSON.parse(res.text)).toEqual({ status: 'unavailable' });
+        expect(res.headers.connection).toBe('close');
+        expect(res.headers['access-control-allow-origin']).toBeUndefined();
+        expect(res.headers['set-cookie']).toBeUndefined();
+        expect(h.sess.calls).toEqual([]);
+        expect(h.sess.storeCalls()).toBe(0);
+        expect(h.healthPool.query).not.toHaveBeenCalled();
+        expect(realPoolCalls).toEqual({ query: 0, connect: 0 });
+        zeroEffects(h);
+      });
+    }
+  }
 });
 
 // ===========================================================================

@@ -6,20 +6,25 @@ require('dotenv').config();
 
 const { createApp } = require('./app');
 const pool = require('./modules/pool');
+const { registerShutdownHandlers } = require('./modules/shutdown');
 const sessionMiddleware = require('./modules/session-middleware');
 const { createEmailVerificationRouter } = require('./routes/email-verification.router');
 const passport = require('./strategies/user.strategy');
 
 const PORT = process.env.PORT || 8080;
 
+// createApp mounts the WP-01C shutdown gate first and the WP-01B
+// health endpoint before session and passport.
 const app = createApp({
   env: process.env,
   sessionMiddleware,
   passport,
   emailVerification: createEmailVerificationRouter({ pool, env: process.env }),
+  pool,
 });
 
-// Start server
-app.listen(PORT, () => {
+// Process lifecycle (WP-01C) stays in this entry point.
+const server = app.listen(PORT, () => {
   console.log(`Server listening on port: ${PORT}`);
 });
+registerShutdownHandlers({ server, pool });
