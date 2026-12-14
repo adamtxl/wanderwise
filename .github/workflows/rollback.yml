@@ -1,0 +1,95 @@
+name: Rollback
+
+# WP-01D: explicit, human-authorized application rollback.
+# Manual dispatch only, from the trusted master ref, with an
+# operator-selected image. Never triggered by pushes or failures.
+# Redeploys a previous Fly release image. Database migrations,
+# secrets, and fly.toml are not reversed. See
+# docs/rollback-runbook.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type ROLLBACK to authorize (case-sensitive)'
+        required: true
+        type: string
+      image:
+        description: 'Exact image to roll back to, chosen from a deployment whose smoke check passed'
+        required: true
+        type: string
+      reason:
+        description: 'Reason for rollback (recorded in the run summary)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    name: Roll back Fly deployment
+    runs-on: ubuntu-latest
+    # Production rollback only from the trusted master ref.
+    if: github.ref == 'refs/heads/master'
+    # Same concurrency group as the deploy job: deployment and
+    # rollback can never run simultaneously, and neither is
+    # cancelled in progress.
+    concurrency:
+      group: fly-deploy-master
+      cancel-in-progress: false
+    steps:
+      # Inputs pass through environment variables, never shell
+      # source interpolation. Confirmation comparison is in shell
+      # because Actions expression string comparison is
+      # case-insensitive.
+      - name: Validate authorization and inputs
+        env:
+          CONFIRM_INPUT: ${{ inputs.confirm }}
+          IMAGE_INPUT: ${{ inputs.image }}
+          REASON_INPUT: ${{ inputs.reason }}
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          if [ "$WORKFLOW_REF" != "refs/heads/master" ]; then
+            echo "::error::Rollback is restricted to the master ref"
+            exit 1
+          fi
+          if [ "$CONFIRM_INPUT" != "ROLLBACK" ]; then
+            echo "::error::Rollback not authorized: confirm input must be exactly ROLLBACK"
+            exit 1
+          fi
+          if [ -z "$(printf '%s' "$REASON_INPUT" | tr -d '[:space:]')" ]; then
+            echo "::error::Rollback reason must be nonblank"
+            exit 1
+          fi
+          if [ -z "$(printf '%s' "$IMAGE_INPUT" | tr -d '[:space:]')" ]; then
+            echo "::error::Rollback image must be explicitly selected"
+            exit 1
+          fi
+
+      # actions/checkout v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: master
+
+      # superfly/flyctl-actions setup-flyctl, master as of 2026-12-14
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+
+      - name: Record rollback intent
+        env:
+          IMAGE_INPUT: ${{ inputs.image }}
+          REASON_INPUT: ${{ inputs.reason }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          {
+            echo "## Rollback authorized"
+            echo "- Requested by: $ACTOR"
+            echo "- Reason: $REASON_INPUT"
+            echo "- Image: $IMAGE_INPUT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Roll back and verify health
+        env:
+          IMAGE_INPUT: ${{ inputs.image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: bash .github/scripts/rollback.sh "$IMAGE_INPUT"

@@ -191,3 +191,18 @@ development branch first, confirm the connection string's
 `sslmode` does not conflict, then set it as a Fly secret and
 watch `/healthz` and logs after deploy. This patch does not
 change production TLS behavior.
+
+## Rollback (WP-01D)
+
+Deployments label images `git-<commit sha>` and record
+pre-deployment release history in the run summary; a failed or
+malformed release lookup fails the deployment visibly, while
+genuinely empty history is recorded. Rollback is a manual,
+human-authorized GitHub Actions workflow (master ref only, exact
+case-sensitive confirmation, operator-selected image chosen from
+a deployment whose smoke check passed) that redeploys that image
+and verifies `/healthz`; it shares the
+deployment concurrency group so the two never run simultaneously.
+Application rollback never reverses database migrations. Full
+procedure, failure recovery, and master reconciliation:
+`docs/rollback-runbook.md`.
