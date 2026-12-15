@@ -1,26 +1,26 @@
-const initialState = [];
-
-const checklistReducer = (state = initialState, action) => {
+// WP-03H.4: checklist owned by trip + request + session.
+const initialState = { items: [], loading: false, error: null, tripId: null, requestSeq: 0, sessionGeneration: 0 };
+const invalidating = new Set(['LOGOUT','UNSET_USER','SESSION_ACCOUNT_CHANGED','PROFILE_SESSION_MISMATCH','LOGIN']);
+const reducer = (state = initialState, action) => {
+  if (invalidating.has(action.type)) return { ...initialState, sessionGeneration: state.sessionGeneration + 1, requestSeq: state.requestSeq };
   switch (action.type) {
-    case 'SET_CHECKLIST':
-      return action.payload;
-
-    case 'ADD_CHECKLIST_ITEM':
-      return [...state, action.payload];
-
-    case 'UPDATE_CHECKLIST_ITEM':
-      return state.map((item) =>
-        item.checklist_id === action.payload.checklistId // Fix: use checklistId from payload
-          ? { ...item, ...action.payload.updatedItem }
-          : item
-      );
-
-    case 'DELETE_CHECKLIST_ITEM':
-      return state.filter((item) => item.checklist_id !== action.payload);
-
-    default:
-      return state;
+    case 'FETCH_CHECKLIST': {
+      const raw = action.payload?.tripId ?? action.payload;
+      const tripId = String(raw);
+      return { ...state, tripId, requestSeq: state.requestSeq + 1,
+        items: state.tripId === tripId ? state.items : [], loading: true, error: null };
+    }
+    case 'SET_CHECKLIST': {
+      const m = action.meta || {};
+      if (String(m.tripId) !== state.tripId || m.seq !== state.requestSeq || m.sessionGeneration !== state.sessionGeneration) return state;
+      return { ...state, items: action.payload || [], loading: false, error: null };
+    }
+    case 'FETCH_CHECKLIST_ERROR': {
+      const m = action.meta || {};
+      if (String(m.tripId) !== state.tripId || m.seq !== state.requestSeq || m.sessionGeneration !== state.sessionGeneration) return state;
+      return { ...state, items: [], loading: false, error: action.payload };
+    }
+    default: return state;
   }
 };
-
-export default checklistReducer;
+export default reducer;

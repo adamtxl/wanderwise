@@ -1,60 +1,39 @@
 import axios from 'axios';
-import { call, put, takeEvery } from 'redux-saga/effects';
-
-// Fetch Packing List
-function* fetchPackingList(action) {
+import { call, put, select, takeEvery, takeLatest } from 'redux-saga/effects';
+function* context(tripId) {
+  return yield select((s) => ({ generation: s.packingList.sessionGeneration, tripId: tripId ?? s.packingList.tripId }));
+}
+function* stillActive(ctx) {
+  const c = yield select((s) => ({ generation: s.packingList.sessionGeneration, tripId: s.packingList.tripId }));
+  if (c.generation !== ctx.generation) return false;
+  if (ctx.tripId == null && c.tripId != null) return false;
+  return c.tripId == null || String(c.tripId) === String(ctx.tripId);
+}
+function* fetchList(action) {
+  const tripId = action.payload?.tripId ?? action.payload;
+  const meta = yield select((s) => ({ tripId: String(tripId), seq: s.packingList.requestSeq, sessionGeneration: s.packingList.sessionGeneration }));
   try {
-    const { tripId } = action.payload;
     const response = yield call(axios.get, `/api/packing-list/itineraries/${tripId}`);
-
-    yield put({ type: 'SET_PACKING_LIST', payload: response.data });
-  } catch (error) {
-    console.error('Error fetching packing list:', error?.response?.status);
+    yield put({ type: 'SET_PACKING_LIST', payload: response.data, meta });
+  } catch (e) {
+    yield put({ type: 'FETCH_PACKING_LIST_ERROR', payload: 'Failed to load', meta });
+  }
+}
+function* mutate(request, tripId) {
+  const ctx = yield* context(tripId);
+  try { yield call(request); } catch (e) { /* reconcile below */ }
+  if (yield* stillActive(ctx)) {
+    yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: ctx.tripId } });
   }
 }
 
-// Add Packing List Item
-function* addPackingListItem(action) {
-  try {
-    yield call(axios.post, '/api/packing-list', action.payload);
-    // Refresh packing list after the new item has been added
-    yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: action.payload.trip_id } }); // Ensure correct property name
-  } catch (error) {
-    console.error('Error adding packing list item:', error?.response?.status);
-  }
+function* addItem(a){ yield* mutate(()=>axios.post('/api/packing-list',a.payload), a.payload.trip_id); }
+function* updateItem(a){ const {packinglist_id,item_name,quantity,packed,tripId}=a.payload;
+  yield* mutate(()=>axios.put(`/api/packing-list/${packinglist_id}`,{item_name,quantity,packed,trip_id:tripId}), tripId); }
+function* deleteItem(a){ yield* mutate(()=>axios.delete(`/api/packing-list/${a.payload.packinglist_id}`), a.payload.trip_id); }
+export default function* packingListSaga(){
+  yield takeLatest('FETCH_PACKING_LIST', fetchList);
+  yield takeEvery('ADD_PACKING_LIST_ITEM', addItem);
+  yield takeEvery('UPDATE_PACKING_LIST_ITEM', updateItem);
+  yield takeEvery('DELETE_PACKING_LIST_ITEM', deleteItem);
 }
-
-function* updatePackingListItem(action) {
-  try {
-    const { packinglist_id, item_name, quantity, packed, tripId } = action.payload;
-    const response = yield call(axios.put, `/api/packing-list/${packinglist_id}`, {
-      item_name,
-      quantity,
-      packed,
-      trip_id: tripId,
-    });
-    // Ensure you are sending the correct trip ID in the payload
-    yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: response.data.trip_id } });
-  } catch (error) {
-    console.error('Error updating packing list item:', error?.response?.status);
-  }
-}
-
-function* deletePackingListItem(action) {
-  try {
-    const { packinglist_id, trip_id } = action.payload; // Ensure consistent naming
-    yield call(axios.delete, `/api/packing-list/${packinglist_id}`);
-    yield put({ type: 'FETCH_PACKING_LIST', payload: { tripId: trip_id } }); // Use the correct payload key
-  } catch (error) {
-    console.error('Error deleting packing list item:', error?.response?.status);
-  }
-}
-// Root saga for packing list
-function* packingListSaga() {
-  yield takeEvery('FETCH_PACKING_LIST', fetchPackingList);
-  yield takeEvery('ADD_PACKING_LIST_ITEM', addPackingListItem);
-  yield takeEvery('UPDATE_PACKING_LIST_ITEM', updatePackingListItem);
-  yield takeEvery('DELETE_PACKING_LIST_ITEM', deletePackingListItem);
-}
-
-export default packingListSaga;
