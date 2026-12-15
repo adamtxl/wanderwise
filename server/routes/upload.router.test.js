@@ -54,10 +54,18 @@ function fakeClient(failOn = {}) {
   return client;
 }
 
-function makeHandler({ client, connectFails, csvText = CSV, streamFails, unlinkFails } = {}) {
+function makeHandler({
+  client,
+  connectFails,
+  csvText = CSV,
+  streamFails,
+  unlinkFails,
+  limits,
+} = {}) {
   const unlinked = [];
   let connectCount = 0;
   const handler = createUploadHandler({
+    limits,
     pool: {
       connect: async () => {
         connectCount += 1;
@@ -226,6 +234,70 @@ describe('WP-03E.1 CSV transaction correctness', () => {
     expect(res.statusCode).toBe(200);
     expect(made.connects()).toBe(1);
     expect(client.queries.filter((q) => q.startsWith('INSERT'))).toHaveLength(1);
+  });
+
+  it('F2. non-decimal coordinate representations rejected 400 pre-DB', async () => {
+    for (const bad of ['0x10', '0b11', '0o17', '1e2', 'NaN', 'Infinity', '+', '1.2.3']) {
+      const csvText = `name,description,latitude,longitude\nPin,d,${bad},2.5\n`;
+      const made = makeHandler({ client: fakeClient(), csvText });
+      const res = fakeRes();
+      await made.handler(req(), res);
+      expect(res.statusCode).toBe(400);
+      expect(made.connects()).toBe(0);
+    }
+    for (const good of ['0', '-0', '+45.5', '-90', '90.0', '.5', '180']) {
+      const csvText = `name,description,latitude,longitude\nPin,d,${good === '180' ? '45' : good},${good === '180' ? '180' : '2.5'}\n`;
+      const made = makeHandler({ client: fakeClient(), csvText });
+      const res = fakeRes();
+      await made.handler(req(), res);
+      expect(res.statusCode).toBe(200);
+    }
+  });
+
+  it('F3. file, row and record limits return 413 pre-DB; boundaries pass', async () => {
+    const header = 'name,description,latitude,longitude\n';
+    const row = 'Pin,d,1,2\n';
+    const limits = { maxFileBytes: 200, maxRows: 2, maxRecordBytes: 60 };
+    // file size
+    let made = makeHandler({ client: fakeClient(), csvText: header + row.repeat(30), limits });
+    let res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(413);
+    expect(res.body.code).toBe('UPLOAD_TOO_LARGE');
+    expect(made.connects()).toBe(0);
+    expect(made.unlinked).toHaveLength(1);
+    // row count
+    made = makeHandler({
+      client: fakeClient(),
+      csvText: header + row.repeat(3),
+      limits: { ...limits, maxFileBytes: 100000 },
+    });
+    res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(413);
+    expect(made.connects()).toBe(0);
+    // record size
+    made = makeHandler({
+      client: fakeClient(),
+      csvText: header + `Pin,${'x'.repeat(80)},1,2\n`,
+      limits: { ...limits, maxFileBytes: 100000 },
+    });
+    res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(413);
+    expect(made.connects()).toBe(0);
+    // boundary: exactly maxRows valid rows passes
+    made = makeHandler({ client: fakeClient(), csvText: header + row.repeat(2), limits });
+    res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(200);
+    // documented defaults
+    const { LIMITS } = require('./upload.router');
+    expect(LIMITS).toEqual({
+      maxFileBytes: 5 * 1024 * 1024,
+      maxRows: 10000,
+      maxRecordBytes: 64 * 1024,
+    });
   });
 
   it('11. authentication and admin restrictions preserved', async () => {

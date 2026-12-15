@@ -5,7 +5,19 @@ const fs = require('fs');
 const pool = require('../modules/pool');
 const { rejectUnauthenticated, requireAdmin } = require('../modules/authentication-middleware');
 
-const upload = multer({ dest: 'uploads/' });
+// Bounded resource use for the 512 MB Fly machine (F3).
+const LIMITS = {
+  maxFileBytes: 5 * 1024 * 1024,
+  maxRows: 10000,
+  maxRecordBytes: 64 * 1024,
+};
+
+const upload = multer({
+  dest: 'uploads/',
+  limits: { fileSize: LIMITS.maxFileBytes, files: 1 },
+});
+
+class UploadLimitError extends Error {}
 
 const REQUIRED_COLUMNS = ['name', 'description', 'latitude', 'longitude'];
 
@@ -62,6 +74,11 @@ function validateRows(headers, rows) {
   if (rows.length < 1) return false;
   for (const row of rows) {
     if (!row.name || !String(row.name).trim()) return false;
+    // Explicit decimal grammar: reject hex/binary/octal/exponent
+    // and other Number() coercions (F2).
+    const DECIMAL = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
+    if (!DECIMAL.test(String(row.latitude).trim())) return false;
+    if (!DECIMAL.test(String(row.longitude).trim())) return false;
     const lat = Number(row.latitude);
     const lng = Number(row.longitude);
     if (
@@ -86,14 +103,40 @@ function validateRows(headers, rows) {
   return true;
 }
 
-async function parseCsv(filePath, createReadStream) {
+async function parseCsv(filePath, createReadStream, limits = LIMITS) {
   const chunks = [];
+  let totalBytes = 0;
   for await (const chunk of createReadStream(filePath)) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    totalBytes += buf.length;
+    if (totalBytes > limits.maxFileBytes) {
+      throw new UploadLimitError('file too large');
+    }
+    chunks.push(buf);
   }
   const text = Buffer.concat(chunks).toString('utf8');
   if (!text.trim() || !hasValidQuoting(text)) {
     throw new Error('malformed csv');
+  }
+  // Individual record size, respecting quoted newlines.
+  {
+    let inQuotes = false;
+    let recordStart = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '"') {
+        if (inQuotes && text[i + 1] === '"') i += 1;
+        else inQuotes = !inQuotes;
+      } else if (ch === '\n' && !inQuotes) {
+        if (Buffer.byteLength(text.slice(recordStart, i)) > limits.maxRecordBytes) {
+          throw new UploadLimitError('record too large');
+        }
+        recordStart = i + 1;
+      }
+    }
+    if (Buffer.byteLength(text.slice(recordStart)) > limits.maxRecordBytes) {
+      throw new UploadLimitError('record too large');
+    }
   }
   const { Readable } = require('stream');
   return new Promise((resolve, reject) => {
@@ -104,7 +147,12 @@ async function parseCsv(filePath, createReadStream) {
     parser.on('headers', (h) => {
       headers = h;
     });
-    parser.on('data', (row) => rows.push(row));
+    parser.on('data', (row) => {
+      rows.push(row);
+      if (rows.length > limits.maxRows) {
+        parser.destroy(new UploadLimitError('too many rows'));
+      }
+    });
     parser.on('end', () => {
       if (!validateRows(headers, rows)) {
         reject(new Error('invalid csv content'));
@@ -141,10 +189,15 @@ function createUploadHandler(deps = {}) {
     try {
       let rows;
       try {
-        rows = await parseCsv(filePath, createReadStream);
+        rows = await parseCsv(filePath, createReadStream, deps.limits || LIMITS);
       } catch (err) {
-        console.error('CSV upload parse failed');
-        sendError(res, 400, 'UPLOAD_PARSE_FAILED', 'The uploaded file could not be read as CSV.');
+        if (err instanceof UploadLimitError) {
+          console.error('CSV upload exceeded size limits');
+          sendError(res, 413, 'UPLOAD_TOO_LARGE', 'The uploaded file exceeds the import limits.');
+        } else {
+          console.error('CSV upload parse failed');
+          sendError(res, 400, 'UPLOAD_PARSE_FAILED', 'The uploaded file could not be read as CSV.');
+        }
         return;
       }
 
@@ -237,7 +290,14 @@ function createRouter(deps = {}) {
   router.post('/', rejectUnauthenticated, requireAdmin, (req, res) => {
     upload.single('file')(req, res, (err) => {
       if (err) {
-        sendError(res, 400, 'UPLOAD_INVALID', 'The upload could not be processed.');
+        if (req.file && req.file.path) {
+          fs.promises.unlink(req.file.path).catch(() => {});
+        }
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          sendError(res, 413, 'UPLOAD_TOO_LARGE', 'The uploaded file exceeds the import limits.');
+        } else {
+          sendError(res, 400, 'UPLOAD_INVALID', 'The upload could not be processed.');
+        }
         return;
       }
       handler(req, res).catch(() => {
@@ -251,3 +311,4 @@ function createRouter(deps = {}) {
 module.exports = createRouter();
 module.exports.createRouter = createRouter;
 module.exports.createUploadHandler = createUploadHandler;
+module.exports.LIMITS = LIMITS;
