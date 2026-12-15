@@ -140,3 +140,70 @@ describe('WP-02H.3B', () => {
     await untilLatched(base);
   });
 });
+
+describe('F3 fresh evidence isolation', () => {
+  it('fresh during ordinary operation runs a new query; subsequent failure detected', async () => {
+    let settleFirst;
+    let call = 0;
+    const pool = {
+      query: vi.fn(() => {
+        call += 1;
+        if (call === 1) return Promise.resolve({ rows: [] }); // startup
+        if (call === 2)
+          return new Promise((resolve) => {
+            settleFirst = () => resolve({ rows: [] });
+          });
+        return Promise.reject(new Error('now down'));
+      }),
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const base = await start(pool, { cacheMs: 0 });
+    await untilLatched(base);
+    await wait(1100);
+    const ordinary = fetch(`${base}/readyz`, {
+      headers: { 'x-readiness-token': 'test-token' },
+    });
+    await wait(20);
+    const fresh = fetch(`${base}/readyz`, {
+      headers: {
+        'x-readiness-token': 'test-token',
+        'x-readiness-nonce': 'nonce-f3ordinary000001',
+      },
+    });
+    await wait(20);
+    settleFirst();
+    expect((await ordinary).status).toBe(200);
+    // Fresh evidence came from a new operation that failed.
+    expect((await fresh).status).toBe(503);
+    expect(pool.query.mock.calls.length).toBe(3);
+  });
+
+  it('fresh during startup operation runs a new query', async () => {
+    let settleFirst;
+    let call = 0;
+    const pool = {
+      query: vi.fn(() => {
+        call += 1;
+        if (call === 1)
+          return new Promise((resolve) => {
+            settleFirst = () => resolve({ rows: [] });
+          });
+        return Promise.resolve({ rows: [] });
+      }),
+    };
+    const base = await start(pool);
+    await wait(20);
+    const fresh = fetch(`${base}/readyz`, {
+      headers: {
+        'x-readiness-token': 'test-token',
+        'x-readiness-nonce': 'nonce-f3startup0000001',
+      },
+    });
+    await wait(20);
+    settleFirst();
+    const res = await fresh;
+    expect(res.status).toBe(200);
+    expect((await res.json()).nonce).toBe('nonce-f3startup0000001');
+    expect(pool.query.mock.calls.length).toBe(2);
+  });
+});

@@ -22,10 +22,19 @@ FLYCTL="${FLYCTL:-flyctl}"
 FLY_APP="${FLY_APP:-wanderwise-at}"
 HEALTH_URL="${HEALTH_URL:-https://wanderwise-at.fly.dev}"
 EXPECTED_CONTRACT="${EXPECTED_CONTRACT:-}"
-if [ -z "$EXPECTED_CONTRACT" ]; then
-  echo "::error::EXPECTED_CONTRACT (legacy or v2) must be affirmatively declared by the operator"
-  exit 1
-fi
+case "$EXPECTED_CONTRACT" in
+  legacy) ;;
+  v2)
+    if [ -z "${READINESS_TOKEN:-}" ]; then
+      echo "::error::READINESS_TOKEN is required for v2 rollback verification"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "::error::EXPECTED_CONTRACT must be affirmatively declared as legacy or v2"
+    exit 1
+    ;;
+esac
 LOCK_FILE="${LOCK_FILE:-/tmp/wanderwise-rollback.lock}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

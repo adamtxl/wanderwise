@@ -78,6 +78,15 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
+      - name: Verify readiness secret availability
+        env:
+          READINESS_TOKEN: ${{ secrets.READINESS_TOKEN }}
+        run: |
+          if [ -z "$READINESS_TOKEN" ]; then
+            echo "::error::READINESS_TOKEN secret is not configured; refusing to deploy"
+            exit 1
+          fi
+
       # Immediately before deploying, confirm this run's commit is
       # still current master HEAD. A historical rerun of an older
       # commit skips deployment with a visible warning; if remote

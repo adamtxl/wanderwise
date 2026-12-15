@@ -29,12 +29,28 @@ if [ "$expected" = "v2" ] && [ -z "${READINESS_TOKEN:-}" ]; then
 fi
 
 probe() {
-  local headers code contract
+  local headers code contracts contract
   headers="$(curl --silent --show-error --max-time 10 --dump-header - \
     --output "$body_file" "$base/healthz" 2>/dev/null)" || return 1
   code="$(printf '%s' "$headers" | awk 'NR==1{print $2}')"
-  contract="$(printf '%s' "$headers" | tr -d '\r' | awk 'tolower($1)=="x-health-contract:"{print $2}' | tail -1)"
-  printf '%s %s' "$code" "${contract:-none}"
+  contracts="$(printf '%s' "$headers" | tr -d '\r' | awk 'tolower($1)=="x-health-contract:"{print $2}')"
+  if [ "$(printf '%s' "$contracts" | grep -c . || true)" -gt 1 ]; then
+    contract="conflicting"
+  else
+    contract="${contracts:-none}"
+  fi
+  printf '%s %s' "$code" "$contract"
+}
+
+probe_body_ok() {
+  python3 -c '
+import json, sys
+try:
+    p = json.load(open(sys.argv[1]))
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(p, dict) and p.get("status") == "ok" else 1)
+' "$body_file"
 }
 
 check_once() {
@@ -60,8 +76,8 @@ sys.exit(0 if isinstance(p, dict) and p.get("status") == "ok" else 1)
     return $?
   fi
 
-  if [ "$contract" != "2" ]; then
-    echo "Capability mismatch: expected contract 2, probe reports $contract (HTTP $code)"
+  if [ "$contract" != "2" ] || [ "$code" != "200" ] || ! probe_body_ok; then
+    echo "Capability probe failed: expected HTTP 200 JSON status ok with single contract 2 marker, got HTTP $code contract $contract"
     return 1
   fi
   local nonce response http_code body

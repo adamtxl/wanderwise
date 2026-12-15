@@ -70,7 +70,19 @@ function createDbChecker({ pool, timeoutMs = DEFAULT_TIMEOUT_MS, cacheMs = DEFAU
     if (fresh && !exemptRateLimit && !operation && now - lastFreshAt < FRESH_MIN_INTERVAL_MS && lastFreshAt !== 0) {
       return { healthy: false, checkedAt: now, rateLimited: true };
     }
-    if (fresh) lastFreshAt = now;
+    if (fresh && operation) {
+      // F3: never accept evidence from an operation that began
+      // before this fresh request arrived. Wait (bounded by the
+      // existing operation deadline) for it to settle, then run a
+      // genuinely new operation. If it is stalled past deadline,
+      // fail safely for retry without attaching to it further.
+      const existing = operation;
+      await existing.response;
+      if (operation === existing) {
+        return { healthy: false, checkedAt: Date.now() };
+      }
+    }
+    if (fresh) lastFreshAt = Date.now();
     const op = operation || startOperation();
     if (op.deadlineExceeded) {
       return { healthy: false, checkedAt: Date.now() };

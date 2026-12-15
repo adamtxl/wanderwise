@@ -153,3 +153,31 @@ describe('smoke-check.sh v2 contract', () => {
     expect((await runV2(url)).code).toBe(1);
   });
 });
+
+describe('F2 strict capability probe', () => {
+  function runV2b(url) {
+    return new Promise((resolve) => {
+      execFile('bash', [script, url, '1', '0'],
+        { timeout: 30000, env: { ...process.env, EXPECTED_CONTRACT: 'v2', READINESS_TOKEN: 'synthetic-credential' } },
+        (error, stdout) => resolve({ code: error ? error.code : 0, stdout }));
+    });
+  }
+  it.each([
+    ['503 with marker', 503, '{"status":"unavailable"}', 'application/json'],
+    ['302 with marker', 302, '{"status":"ok"}', 'application/json'],
+    ['200 HTML with marker', 200, '<html>spa</html>', 'text/html'],
+  ])('%s fails with zero credential transmission', async (_n, status, body, type) => {
+    let sawToken = false;
+    const url = await startServer((req, res) => {
+      if (req.headers['x-readiness-token']) sawToken = true;
+      if (req.url === '/readyz') {
+        res.writeHead(200, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: req.headers['x-readiness-nonce'], checked_at: new Date().toISOString() }));
+      }
+      res.writeHead(status, { 'X-Health-Contract': '2', 'Content-Type': type, Location: '/healthz' });
+      res.end(body);
+    });
+    expect((await runV2b(url)).code).toBe(1);
+    expect(sawToken).toBe(false);
+  });
+});
