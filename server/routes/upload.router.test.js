@@ -300,6 +300,39 @@ describe('WP-03E.1 CSV transaction correctness', () => {
     });
   });
 
+  it('F3. record limit excludes LF/CRLF terminators, counts UTF-8 bytes', async () => {
+    const header = 'name,description,latitude,longitude';
+    // Build a data record of exactly N UTF-8 bytes.
+    const recordOfBytes = (n, fill = 'x') => {
+      const prefix = 'Pin,';
+      const suffix = ',1,2';
+      const fillBytes = n - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
+      const repeats = Math.floor(fillBytes / Buffer.byteLength(fill));
+      const remainder = fillBytes - repeats * Buffer.byteLength(fill);
+      return prefix + fill.repeat(repeats) + 'x'.repeat(remainder) + suffix;
+    };
+    for (const terminator of ['\n', '\r\n']) {
+      for (const [bytes, expected] of [
+        [65536, 200],
+        [65537, 413],
+      ]) {
+        const csvText = header + terminator + recordOfBytes(bytes) + terminator;
+        expect(Buffer.byteLength(recordOfBytes(bytes))).toBe(bytes);
+        const made = makeHandler({ client: fakeClient(), csvText });
+        const res = fakeRes();
+        await made.handler(req(), res);
+        expect(res.statusCode).toBe(expected);
+        if (expected === 413) expect(made.connects()).toBe(0);
+      }
+    }
+    // Multibyte: é is 2 UTF-8 bytes; exactly 65536 bytes passes with CRLF.
+    const csvText = header + '\r\n' + recordOfBytes(65536, 'é') + '\r\n';
+    const made = makeHandler({ client: fakeClient(), csvText });
+    const res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(200);
+  });
+
   it('11. authentication and admin restrictions preserved', async () => {
     const app = express();
     let user = null;

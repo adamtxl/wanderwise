@@ -128,13 +128,16 @@ async function parseCsv(filePath, createReadStream, limits = LIMITS) {
         if (inQuotes && text[i + 1] === '"') i += 1;
         else inQuotes = !inQuotes;
       } else if (ch === '\n' && !inQuotes) {
-        if (Buffer.byteLength(text.slice(recordStart, i)) > limits.maxRecordBytes) {
+        // Exclude the record terminator: LF, or CRLF's CR as well.
+        const recordEnd = i > recordStart && text[i - 1] === '\r' ? i - 1 : i;
+        if (Buffer.byteLength(text.slice(recordStart, recordEnd)) > limits.maxRecordBytes) {
           throw new UploadLimitError('record too large');
         }
         recordStart = i + 1;
       }
     }
-    if (Buffer.byteLength(text.slice(recordStart)) > limits.maxRecordBytes) {
+    const finalRecord = text.slice(recordStart).replace(/\r$/, '');
+    if (Buffer.byteLength(finalRecord) > limits.maxRecordBytes) {
       throw new UploadLimitError('record too large');
     }
   }
