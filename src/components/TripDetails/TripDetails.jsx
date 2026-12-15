@@ -35,7 +35,11 @@ const TripDetails = () => {
   const tripLoading = useSelector(
     (state) => state.tripDetailReducer?.loading || state.collaboratorsReducer.pendingTripFetches > 0
   );
-  const trip = useSelector((state) => state.tripDetailReducer?.currentTrip?.data) || {
+  const loadedTrip = useSelector((state) => state.tripDetailReducer?.currentTrip?.data);
+  const trip =
+    loadedTrip && String(loadedTrip.trip_id) === String(tripId)
+      ? loadedTrip
+      : {
     trip_id: '',
     trip_name: '',
     start_date: '',
@@ -43,22 +47,24 @@ const TripDetails = () => {
     locales: '',
     map_locations: '',
     category_id: '',
-  };
+        };
+  const tripMatchesRoute =
+    trip.trip_id !== '' && trip.trip_id != null && String(trip.trip_id) === String(tripId);
   const categories = useSelector((state) => state.categoryReducer.categories);
   const reduxItineraries = useSelector((state) => state.itinerary) || [];
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditingState, setIsEditing] = useState(false);
   const [editedTrip, setEditedTrip] = useState(trip);
   const [selectedItinerary, setSelectedItinerary] = useState(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   useEffect(() => {
-    if (tripId) {
+    if (tripId && user?.id != null) {
       dispatch({ type: 'FETCH_TRIP_BY_ID', payload: tripId });
       dispatch({ type: 'FETCH_CATEGORIES' });
       dispatch({ type: 'FETCH_ITINERARIES_WITH_MAP_ITEMS', payload: tripId });
     }
-  }, [dispatch, tripId]);
+  }, [dispatch, tripId, user?.id]);
 
   useEffect(() => {
     setEditedTrip({ ...trip });
@@ -66,8 +72,7 @@ const TripDetails = () => {
 
   // The store can still hold the previous trip while this one loads, so only
   // trust it once it matches the route. Delete Trip is shown to the owner only.
-  const tripMatchesRoute =
-    trip.trip_id !== '' && trip.trip_id != null && String(trip.trip_id) === String(tripId);
+  const isEditing = isEditingState && tripMatchesRoute;
   const isTripOwner =
     !tripLoading &&
     tripMatchesRoute &&
@@ -80,11 +85,14 @@ const TripDetails = () => {
 
   const categoryName =
     categories?.find((c) => c.category_id === trip.category_id)?.category_name || '';
-  const tripDuration =
-    trip.start_date && trip.end_date
-      ? moment(trip.end_date).diff(moment(trip.start_date), 'days') + ' days'
-      : '';
-  const countdown = trip.start_date
+  const validDate = (value) =>
+    typeof value === 'string' && value.trim() !== '' && moment(value, moment.ISO_8601, true).isValid();
+  const hasValidDates =
+    tripMatchesRoute && validDate(trip.start_date) && validDate(trip.end_date);
+  const tripDuration = hasValidDates
+    ? moment(trip.end_date).diff(moment(trip.start_date), 'days') + ' days'
+    : '';
+  const countdown = hasValidDates
     ? moment(trip.start_date).isAfter(moment())
       ? moment(trip.start_date).diff(moment(), 'days') + ' days away'
       : 'Underway'
@@ -95,14 +103,10 @@ const TripDetails = () => {
   const handleCategoryChange = (e) =>
     setEditedTrip({ ...editedTrip, category_id: Number(e.target.value) });
 
-  const handleSaveClick = async () => {
-    try {
-      await dispatch({ type: 'UPDATE_TRIP', payload: editedTrip });
-      setIsEditing(false);
-      dispatch({ type: 'FETCH_TRIP_BY_ID', payload: editedTrip.trip_id });
-    } catch (err) {
-      console.error('Error updating trip:', err);
-    }
+  const handleSaveClick = () => {
+    if (!tripMatchesRoute || String(editedTrip.trip_id) !== String(tripId)) return;
+    dispatch({ type: 'UPDATE_TRIP', payload: editedTrip });
+    setIsEditing(false);
   };
 
   const handleDeleteClick = () => setShowDeleteConfirm(true);
@@ -148,11 +152,13 @@ const TripDetails = () => {
               <h1 className="td-title">{trip.trip_name}</h1>
             )}
             <div className="td-meta">
-              {trip.start_date && (
+              {hasValidDates ? (
                 <span>
                   {moment(trip.start_date).format('MMM D')} –{' '}
                   {moment(trip.end_date).format('MMM D, YYYY')}
                 </span>
+              ) : (
+                <span>{tripLoading ? 'Loading trip…' : tripMatchesRoute ? 'Dates unavailable' : 'Trip unavailable'}</span>
               )}
               {tripDuration && <span className="td-meta-sep">·</span>}
               {tripDuration && <span>{tripDuration}</span>}
@@ -180,7 +186,11 @@ const TripDetails = () => {
               </button>
             </>
           ) : (
-            <button className="btn-td-ghost" onClick={() => setIsEditing(true)}>
+            <button
+              className="btn-td-ghost"
+              disabled={!tripMatchesRoute}
+              onClick={() => tripMatchesRoute && setIsEditing(true)}
+            >
               ✎ Edit Trip
             </button>
           )}
@@ -201,7 +211,7 @@ const TripDetails = () => {
                   <input
                     type="date"
                     name="start_date"
-                    value={moment(editedTrip.start_date).format('YYYY-MM-DD')}
+                    value={validDate(editedTrip.start_date) ? moment(editedTrip.start_date).format('YYYY-MM-DD') : ''}
                     onChange={handleInputChange}
                   />
                 </div>
@@ -210,7 +220,7 @@ const TripDetails = () => {
                   <input
                     type="date"
                     name="end_date"
-                    value={moment(editedTrip.end_date).format('YYYY-MM-DD')}
+                    value={validDate(editedTrip.end_date) ? moment(editedTrip.end_date).format('YYYY-MM-DD') : ''}
                     onChange={handleInputChange}
                   />
                 </div>
@@ -262,13 +272,13 @@ const TripDetails = () => {
                 <div className="td-detail">
                   <span className="td-detail-label">Start</span>
                   <span className="td-detail-value">
-                    {moment(trip.start_date).format('MMMM D, YYYY')}
+                    {hasValidDates ? moment(trip.start_date).format('MMMM D, YYYY') : tripLoading ? 'Loading…' : tripMatchesRoute ? 'Dates unavailable' : 'Unavailable'}
                   </span>
                 </div>
                 <div className="td-detail">
                   <span className="td-detail-label">End</span>
                   <span className="td-detail-value">
-                    {moment(trip.end_date).format('MMMM D, YYYY')}
+                    {hasValidDates ? moment(trip.end_date).format('MMMM D, YYYY') : tripLoading ? 'Loading…' : tripMatchesRoute ? 'Dates unavailable' : 'Unavailable'}
                   </span>
                 </div>
               </div>
@@ -282,7 +292,7 @@ const TripDetails = () => {
               <button
                 className="btn-td-nav"
                 data-cy="daily-itinerary-button"
-                onClick={() => navigate(`/create-daily-itinerary/${trip.trip_id}`)}
+                disabled={!tripMatchesRoute} onClick={() => tripMatchesRoute && navigate(`/create-daily-itinerary/${trip.trip_id}`)}
               >
                 <span className="btn-td-nav-icon">📅</span>
                 <div>
@@ -294,7 +304,7 @@ const TripDetails = () => {
               <button
                 className="btn-td-nav"
                 data-cy="packing-list-button"
-                onClick={() => navigate(`/packing-list/${trip.trip_id}`)}
+                disabled={!tripMatchesRoute} onClick={() => tripMatchesRoute && navigate(`/packing-list/${trip.trip_id}`)}
               >
                 <span className="btn-td-nav-icon">🧳</span>
                 <div>
@@ -303,7 +313,7 @@ const TripDetails = () => {
                 </div>
                 <span className="btn-td-nav-arrow">→</span>
               </button>
-              <button className="btn-td-nav" onClick={() => navigate(`/checklist/${trip.trip_id}`)}>
+              <button className="btn-td-nav" disabled={!tripMatchesRoute} onClick={() => tripMatchesRoute && navigate(`/checklist/${trip.trip_id}`)}>
                 <span className="btn-td-nav-icon">✅</span>
                 <div>
                   <div className="btn-td-nav-title">Trip Checklist</div>

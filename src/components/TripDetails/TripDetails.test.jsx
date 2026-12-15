@@ -51,7 +51,7 @@ const renderTripDetails = ({ currentUser, currentTrip, routeTripId = 10, loading
     reducer: { user, tripDetailReducer, categoryReducer, collaboratorsReducer },
     preloadedState: {
       user: currentUser,
-      tripDetailReducer: { currentTrip, loading, error: null },
+      tripDetailReducer: { currentTrip, loading, error: null, requestedTripId: '10', requestSeq: 0, sessionGeneration: 0 },
     },
   });
   render(
@@ -75,7 +75,7 @@ afterEach(() => {
 describe('TripDetails Delete Trip visibility (Redux store, mocked database)', () => {
   it('shows the Delete Trip controls to the trip owner (mocked database)', () => {
     const dispatch = renderTripDetails({ currentUser: OWNER, currentTrip: { data: trip } });
-    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip } });
+    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip }, meta: { tripId: '10', seq: 1, sessionGeneration: 0 } });
 
     expect(screen.getByText('Danger Zone')).toBeTruthy();
     fireEvent.click(deleteButton());
@@ -84,10 +84,10 @@ describe('TripDetails Delete Trip visibility (Redux store, mocked database)', ()
 
   it('hides the button and open confirmation during overlapping reloads of cached owner data', () => {
     const dispatch = renderTripDetails({ currentUser: OWNER, currentTrip: { data: trip } });
-    const response = { type: 'SET_TRIP_BY_ID', payload: { data: trip } };
+    const response = (seq) => ({ type: 'SET_TRIP_BY_ID', payload: { data: trip }, meta: { tripId: '10', seq, sessionGeneration: 0 } });
     const fetchTrip = { type: 'FETCH_TRIP_BY_ID', payload: '10' };
     expect(deleteButton()).toBeNull();
-    dispatch(response);
+    dispatch(response(1));
     fireEvent.click(deleteButton());
     expect(screen.getByRole('button', { name: 'Yes, Delete Trip' })).toBeTruthy();
 
@@ -96,27 +96,26 @@ describe('TripDetails Delete Trip visibility (Redux store, mocked database)', ()
     expect(screen.getByText(trip.trip_name)).toBeTruthy();
     expect(deleteButton()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Yes, Delete Trip' })).toBeNull();
-    dispatch(response);
+    dispatch(response(2));
     expect(deleteButton()).toBeNull();
-    dispatch(response);
+    dispatch(response(3));
     expect(deleteButton()).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Yes, Delete Trip' })).toBeNull();
   });
 
   it('honors the trip detail loading flag with matching cached owner data', () => {
-    const dispatch = renderTripDetails({
+    renderTripDetails({
       currentUser: OWNER,
       currentTrip: { data: trip },
       loading: true,
     });
-    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip } });
     expect(deleteButton()).toBeNull();
     expect(screen.queryByText('Danger Zone')).toBeNull();
   });
 
   it('hides the Delete Trip controls from a collaborator (mocked database)', () => {
     const dispatch = renderTripDetails({ currentUser: COLLABORATOR, currentTrip: { data: trip } });
-    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip } });
+    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip }, meta: { tripId: '10', seq: 1, sessionGeneration: 0 } });
 
     expect(screen.getByText('Mock Alaska Trip')).toBeTruthy();
     expect(deleteButton()).toBeNull();
@@ -137,7 +136,7 @@ describe('TripDetails Delete Trip visibility (Redux store, mocked database)', ()
       currentTrip: { data: trip },
       routeTripId: 20,
     });
-    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip } });
+    dispatch({ type: 'SET_TRIP_BY_ID', payload: { data: trip }, meta: { tripId: '10', seq: 1, sessionGeneration: 0 } });
 
     expect(deleteButton()).toBeNull();
     expect(screen.queryByText('Danger Zone')).toBeNull();
