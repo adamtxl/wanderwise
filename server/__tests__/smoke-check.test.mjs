@@ -181,3 +181,55 @@ describe('F2 strict capability probe', () => {
     expect(sawToken).toBe(false);
   });
 });
+
+describe('F5 capability marker parsing', () => {
+  function rawServer(headerLines) {
+    return new Promise((resolve) => {
+      const net = require('node:net');
+      server = net.createServer((socket) => {
+        let data = '';
+        socket.on('data', (chunk) => {
+          data += chunk;
+          if (!data.includes('\r\n\r\n')) return;
+          const isReadyz = data.startsWith('GET /readyz');
+          if (isReadyz) server.sawToken = /x-readiness-token/i.test(data);
+          const nonce = (data.match(/x-readiness-nonce:\s*(\S+)/i) || [])[1];
+          const body = isReadyz
+            ? JSON.stringify({ status: 'ok', contract: 2, nonce, checked_at: new Date().toISOString() })
+            : '{"status":"ok"}';
+          const headers = isReadyz ? ['X-Health-Contract: 2'] : headerLines;
+          socket.end(
+            `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${headers.join('\r\n')}${headers.length ? '\r\n' : ''}Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
+          );
+        });
+      });
+      server.sawToken = false;
+      server.listen(0, '127.0.0.1', () =>
+        resolve(`http://127.0.0.1:${server.address().port}`)
+      );
+    });
+  }
+  function runContract(url, contract) {
+    return new Promise((resolve) => {
+      execFile('bash', [script, url, '1', '0'],
+        { timeout: 30000, env: { ...process.env, EXPECTED_CONTRACT: contract, READINESS_TOKEN: 'synthetic-credential' } },
+        (error, stdout) => resolve({ code: error ? error.code : 0, stdout }));
+    });
+  }
+  it.each([
+    ['compact marker legacy must fail', ['X-Health-Contract:2'], 'legacy', 1],
+    ['trailing garbage v2 must fail', ['X-Health-Contract: 2 extra'], 'v2', 1],
+    ['conflicting markers v2 must fail', ['X-Health-Contract: 2', 'X-Health-Contract:1'], 'v2', 1],
+    ['duplicate identical v2 must fail', ['X-Health-Contract: 2', 'X-Health-Contract: 2'], 'v2', 1],
+    ['empty marker v2 must fail', ['X-Health-Contract:'], 'v2', 1],
+    ['empty marker legacy must fail', ['X-Health-Contract: '], 'legacy', 1],
+    ['valid compact v2 passes', ['X-Health-Contract:2'], 'v2', 0],
+    ['mixed-case name v2 passes', ['x-HeAlTh-CoNtRaCt: 2'], 'v2', 0],
+    ['absent marker legacy passes', [], 'legacy', 0],
+  ])('%s', async (_n, headers, contract, expected) => {
+    const url = await rawServer(headers);
+    const result = await runContract(url, contract);
+    expect(result.code).toBe(expected);
+    if (expected !== 0) expect(server.sawToken).toBe(false);
+  });
+});

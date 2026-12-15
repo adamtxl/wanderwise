@@ -33,12 +33,22 @@ probe() {
   headers="$(curl --silent --show-error --max-time 10 --dump-header - \
     --output "$body_file" "$base/healthz" 2>/dev/null)" || return 1
   code="$(printf '%s' "$headers" | awk 'NR==1{print $2}')"
-  contracts="$(printf '%s' "$headers" | tr -d '\r' | awk 'tolower($1)=="x-health-contract:"{print $2}')"
-  if [ "$(printf '%s' "$contracts" | grep -c . || true)" -gt 1 ]; then
-    contract="conflicting"
-  else
-    contract="${contracts:-none}"
-  fi
+  contract="$(printf '%s' "$headers" | python3 -c '
+import sys
+values = []
+for line in sys.stdin.read().splitlines()[1:]:
+    if ":" not in line:
+        continue
+    name, value = line.split(":", 1)
+    if name.strip().lower() == "x-health-contract":
+        values.append(value.strip(" \t"))
+if not values:
+    print("none")
+elif len(values) == 1 and values[0]:
+    print(values[0])
+else:
+    print("conflicting")
+')"
   printf '%s %s' "$code" "$contract"
 }
 
