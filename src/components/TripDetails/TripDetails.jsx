@@ -111,6 +111,13 @@ const TripDetails = () => {
     navigate('/trips');
   };
 
+  const selectionKey = `${tripId}|${user?.id ?? ''}`;
+  const [selectionOwner, setSelectionOwner] = useState(selectionKey);
+  if (selectionOwner !== selectionKey) {
+    setSelectionOwner(selectionKey);
+    setSelectedItinerary(null);
+    setIsEditing(false);
+  }
   const handleSelectItinerary = (itinerary) => setSelectedItinerary(itinerary);
   const handleSaveItinerary = (updated) => {
     dispatch({ type: 'UPDATE_ITINERARY', payload: updated });
@@ -333,7 +340,7 @@ const TripDetails = () => {
             <div className="td-card-label">Trip Map</div>
             <div className="td-map-container">
               <TripMap
-                tripId={trip.trip_id}
+                tripId={tripMatchesRoute ? trip.trip_id : tripId}
                 onMarkerClick={handleMarkerClick}
                 height={820}
                 getCursor={(state) => {
@@ -351,8 +358,8 @@ const TripDetails = () => {
       <div className="td-itineraries">
         <div className="td-card">
           <DisplayItineraries
-            trip_id={trip.trip_id}
-            tripStartDate={trip.start_date}
+            trip_id={tripMatchesRoute ? trip.trip_id : tripId}
+            tripStartDate={tripMatchesRoute ? trip.start_date : undefined}
             onSelectItinerary={handleSelectItinerary}
             selectedItinerary={selectedItinerary}
             onSaveItinerary={handleSaveItinerary}

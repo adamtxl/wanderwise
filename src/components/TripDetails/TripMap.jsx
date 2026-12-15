@@ -14,7 +14,13 @@ const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN; // Vite-style env var
 
 const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
   const dispatch = useDispatch();
-  const locations = useSelector((state) => state.location.locations) || [];
+  const locationState = useSelector((state) => state.location);
+  const userId = useSelector((state) => state.user?.id);
+  // F11: never render another trip's pins.
+  const locations =
+    String(locationState?.tripId) === String(tripId)
+      ? locationState.locations || []
+      : [];
   const itineraries = useSelector((state) => state.itineraries.itineraries) || [];
 
   // Controlled view state (react-map-gl 7+)
@@ -24,7 +30,13 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
     zoom: 10,
   });
 
-  const [selectedItinerary, setSelectedItinerary] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const selectionKey = `${tripId}|${userId ?? ''}`;
+  if (selection && selection.key !== selectionKey) setSelection(null);
+  const selectedItinerary =
+    selection?.key === selectionKey ? selection.itinerary : null;
+  const setSelectedItinerary = (itinerary) =>
+    setSelection(itinerary ? { key: selectionKey, itinerary } : null);
   const [mapLoaded, setMapLoaded] = useState(false);
   const mapRef = useRef(null);
 
@@ -43,7 +55,7 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
 
   // If itineraries load, fetch locations for this trip
   useEffect(() => {
-    if (itineraries.length > 0 && tripId) {
+    if (tripId) {
       dispatch({ type: 'FETCH_LOCATIONS', payload: tripId });
     }
   }, [itineraries, tripId, dispatch]);
@@ -152,7 +164,7 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       {validLocations.map((location, idx) => {
         return (
           <Marker
-            key={location.itinerary_id ?? idx}
+            key={`${location.itinerary_id ?? 'x'}-${location.latitude}-${location.longitude}-${idx}`}
             latitude={location.latitude}
             longitude={location.longitude}
             anchor="bottom"
