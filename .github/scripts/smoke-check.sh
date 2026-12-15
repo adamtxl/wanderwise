@@ -43,11 +43,11 @@ for line in sys.stdin.read().splitlines()[1:]:
     if name.strip().lower() == "x-health-contract":
         values.append(value.strip(" \t"))
 if not values:
-    print("none")
-elif len(values) == 1 and values[0]:
-    print(values[0])
+    print("ABSENT")
+elif len(values) == 1 and values[0] == "2":
+    print("V2")
 else:
-    print("conflicting")
+    print("INVALID")
 ')"
   printf '%s %s' "$code" "$contract"
 }
@@ -70,7 +70,7 @@ check_once() {
   contract="${probe_result##* }"
 
   if [ "$expected" = "legacy" ]; then
-    if [ "$contract" != "none" ]; then
+    if [ "$contract" != "ABSENT" ]; then
       echo "Capability mismatch: declared legacy but target reports contract $contract"
       return 2
     fi
@@ -86,7 +86,7 @@ sys.exit(0 if isinstance(p, dict) and p.get("status") == "ok" else 1)
     return $?
   fi
 
-  if [ "$contract" != "2" ] || [ "$code" != "200" ] || ! probe_body_ok; then
+  if [ "$contract" != "V2" ] || [ "$code" != "200" ] || ! probe_body_ok; then
     echo "Capability probe failed: expected HTTP 200 JSON status ok with single contract 2 marker, got HTTP $code contract $contract"
     return 1
   fi

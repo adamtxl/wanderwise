@@ -6,6 +6,8 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import process from 'node:process';
+import net from 'node:net';
+import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -185,7 +187,6 @@ describe('F2 strict capability probe', () => {
 describe('F5 capability marker parsing', () => {
   function rawServer(headerLines) {
     return new Promise((resolve) => {
-      const net = require('node:net');
       server = net.createServer((socket) => {
         let data = '';
         socket.on('data', (chunk) => {
@@ -226,6 +227,10 @@ describe('F5 capability marker parsing', () => {
     ['valid compact v2 passes', ['X-Health-Contract:2'], 'v2', 0],
     ['mixed-case name v2 passes', ['x-HeAlTh-CoNtRaCt: 2'], 'v2', 0],
     ['absent marker legacy passes', [], 'legacy', 0],
+    ['extra 2 v2 must fail', ['X-Health-Contract: extra 2'], 'v2', 1],
+    ['1 2 v2 must fail', ['X-Health-Contract: 1 2'], 'v2', 1],
+    ['none legacy must fail', ['X-Health-Contract: none'], 'legacy', 1],
+    ['none v2 must fail', ['X-Health-Contract: none'], 'v2', 1],
   ])('%s', async (_n, headers, contract, expected) => {
     const url = await rawServer(headers);
     const result = await runContract(url, contract);
