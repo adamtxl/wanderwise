@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 function FileUpload() {
   const [file, setFile] = useState(null);
   const [status, setStatus] = useState(null); // 'success' | 'error' | null
+  const [errorMessage, setErrorMessage] = useState(null);
 
   const handleFileChange = (e) => {
     setFile(e.target.files[0]);
@@ -26,6 +27,7 @@ function FileUpload() {
       e.target.reset();
     } catch (error) {
       console.error('Error uploading file:', error);
+      setErrorMessage(error.response?.data?.message || null);
       setStatus('error');
     }
   };
@@ -40,12 +42,12 @@ function FileUpload() {
       </form>
       {status === 'success' && (
         <p style={{ color: '#6fcf97', fontSize: '0.82rem', marginTop: '0.75rem' }}>
-          ✓ File uploaded successfully. Map pins updated.
+          ✓ CSV file imported successfully.
         </p>
       )}
       {status === 'error' && (
         <p style={{ color: '#eb5757', fontSize: '0.82rem', marginTop: '0.75rem' }}>
-          ✗ Upload failed. Check the file format and try again.
+          ✗ {errorMessage || 'Upload failed. Check the file format and try again.'}
         </p>
       )}
     </div>
