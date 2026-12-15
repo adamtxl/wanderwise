@@ -42,7 +42,7 @@ function FileUpload() {
       </form>
       {status === 'success' && (
         <p style={{ color: '#6fcf97', fontSize: '0.82rem', marginTop: '0.75rem' }}>
-          ✓ File uploaded successfully. Map pins updated.
+          ✓ CSV file imported successfully.
         </p>
       )}
       {status === 'error' && (

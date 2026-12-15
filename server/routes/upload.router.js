@@ -18,26 +18,101 @@ function sendError(res, status, code, message) {
   res.status(status).json({ code, message });
 }
 
-function parseCsv(filePath, createReadStream) {
+// Structural quoting validation csv-parser does not perform:
+// unterminated quoted fields, quotes inside unquoted fields, and
+// characters after a closing quote are malformed.
+function hasValidQuoting(text) {
+  let inQuotes = false;
+  let fieldStart = true;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          i += 1; // escaped quote
+        } else {
+          inQuotes = false;
+          const next = text[i + 1];
+          if (next !== undefined && next !== ',' && next !== '\n' && next !== '\r') {
+            return false;
+          }
+        }
+      }
+    } else if (ch === '"') {
+      if (!fieldStart) return false;
+      inQuotes = true;
+      fieldStart = false;
+    } else if (ch === ',' || ch === '\n' || ch === '\r') {
+      fieldStart = true;
+    } else {
+      fieldStart = false;
+    }
+  }
+  return !inQuotes;
+}
+
+function validateRows(headers, rows) {
+  if (!headers) return false;
+  const seen = new Set();
+  for (const h of headers) {
+    if (seen.has(h)) return false;
+    seen.add(h);
+  }
+  if (REQUIRED_COLUMNS.some((c) => !seen.has(c))) return false;
+  if (rows.length < 1) return false;
+  for (const row of rows) {
+    if (!row.name || !String(row.name).trim()) return false;
+    const lat = Number(row.latitude);
+    const lng = Number(row.longitude);
+    if (
+      row.latitude === undefined ||
+      String(row.latitude).trim() === '' ||
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90
+    ) {
+      return false;
+    }
+    if (
+      row.longitude === undefined ||
+      String(row.longitude).trim() === '' ||
+      !Number.isFinite(lng) ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function parseCsv(filePath, createReadStream) {
+  const chunks = [];
+  for await (const chunk of createReadStream(filePath)) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text.trim() || !hasValidQuoting(text)) {
+    throw new Error('malformed csv');
+  }
+  const { Readable } = require('stream');
   return new Promise((resolve, reject) => {
     const rows = [];
     let headers = null;
-    const source = createReadStream(filePath);
-    const parser = csv();
-    source.on('error', reject);
+    const parser = csv({ strict: true });
     parser.on('error', reject);
     parser.on('headers', (h) => {
       headers = h;
     });
     parser.on('data', (row) => rows.push(row));
     parser.on('end', () => {
-      if (!headers || REQUIRED_COLUMNS.some((c) => !headers.includes(c))) {
-        reject(new Error('missing required columns'));
+      if (!validateRows(headers, rows)) {
+        reject(new Error('invalid csv content'));
         return;
       }
       resolve(rows);
     });
-    source.pipe(parser);
+    Readable.from([text]).pipe(parser);
   });
 }
 

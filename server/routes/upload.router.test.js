@@ -56,9 +56,11 @@ function fakeClient(failOn = {}) {
 
 function makeHandler({ client, connectFails, csvText = CSV, streamFails, unlinkFails } = {}) {
   const unlinked = [];
+  let connectCount = 0;
   const handler = createUploadHandler({
     pool: {
       connect: async () => {
+        connectCount += 1;
         if (connectFails) throw new Error('synthetic connect failure');
         return client;
       },
@@ -76,7 +78,7 @@ function makeHandler({ client, connectFails, csvText = CSV, streamFails, unlinkF
       if (unlinkFails) throw new Error('synthetic unlink failure');
     },
   });
-  return { handler, unlinked };
+  return { handler, unlinked, connects: () => connectCount };
 }
 
 const req = () => ({ file: { path: '/tmp/synthetic-upload.csv' } });
@@ -187,6 +189,43 @@ describe('WP-03E.1 CSV transaction correctness', () => {
       expect(res.sendCount).toBe(1);
       expect(client.releaseCount).toBe(1);
     }
+  });
+
+  it('F1. malformed CSV rejected 400 before acquiring a client', async () => {
+    const cases = [
+      'name,description,latitude,longitude\n',
+      'name,description,latitude,longitude\nPin,desc,1.5\n',
+      'name,description,latitude,longitude\nPin,desc,1.5,2.5,extra\n',
+      'name,description,latitude,longitude\n"Pin,desc,1.5,2.5\n',
+      'name,description,latitude,longitude\nPin,desc,91,2.5\n',
+      'name,description,latitude,longitude\nPin,desc,1.5,-181\n',
+      'name,description,latitude,longitude\nPin,desc,abc,2.5\n',
+      'name,description,latitude,longitude\n,desc,1.5,2.5\n',
+      'name,name,latitude,longitude\nPin,desc,1.5,2.5\n',
+    ];
+    for (const csvText of cases) {
+      const made = makeHandler({ client: fakeClient(), csvText });
+      const res = fakeRes();
+      await made.handler(req(), res);
+      expect(res.statusCode).toBe(400);
+      expect(res.body.code).toBe('UPLOAD_PARSE_FAILED');
+      expect(made.connects()).toBe(0);
+      expect(made.unlinked).toHaveLength(1);
+      expect(res.sendCount).toBe(1);
+    }
+  });
+
+  it('F1. valid quoted CSV with commas, escaped quotes, multiline passes', async () => {
+    const csvText =
+      'name,description,latitude,longitude\n' +
+      '"Pin, A","desc with ""quotes"" and\na second line",1.5,2.5\n';
+    const client = fakeClient();
+    const made = makeHandler({ client, csvText });
+    const res = fakeRes();
+    await made.handler(req(), res);
+    expect(res.statusCode).toBe(200);
+    expect(made.connects()).toBe(1);
+    expect(client.queries.filter((q) => q.startsWith('INSERT'))).toHaveLength(1);
   });
 
   it('11. authentication and admin restrictions preserved', async () => {
