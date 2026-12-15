@@ -38,17 +38,12 @@ const CreateDailyItinerary = ({ getCursor: getCursorProp }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
-      const response = await dispatch({
+      // Linking is owned by the itinerary saga (WP-02G.2A F8);
+      // the component must not dispatch a second link mutation.
+      dispatch({
         type: 'ADD_ITINERARY',
         payload: { itinerary, tripId },
       });
-      const newItineraryId = response?.data?.id;
-      if (newItineraryId && itinerary.map_item_id) {
-        dispatch({
-          type: 'ADD_ITINERARY_MAP_ITEM',
-          payload: { itinerary_id: newItineraryId, map_item_id: itinerary.map_item_id },
-        });
-      }
       navigate(`/trip-details/${tripId}`);
     } catch (err) {
       console.error('Error creating itinerary:', err);
