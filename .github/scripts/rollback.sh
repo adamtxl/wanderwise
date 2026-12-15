@@ -20,7 +20,12 @@ set -euo pipefail
 
 FLYCTL="${FLYCTL:-flyctl}"
 FLY_APP="${FLY_APP:-wanderwise-at}"
-HEALTH_URL="${HEALTH_URL:-https://wanderwise-at.fly.dev/healthz}"
+HEALTH_URL="${HEALTH_URL:-https://wanderwise-at.fly.dev}"
+EXPECTED_CONTRACT="${EXPECTED_CONTRACT:-}"
+if [ -z "$EXPECTED_CONTRACT" ]; then
+  echo "::error::EXPECTED_CONTRACT (legacy or v2) must be affirmatively declared by the operator"
+  exit 1
+fi
 LOCK_FILE="${LOCK_FILE:-/tmp/wanderwise-rollback.lock}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -54,7 +59,7 @@ if ! "$FLYCTL" deploy --app "$FLY_APP" --image "$IMAGE"; then
 fi
 
 echo "Verifying health at $HEALTH_URL"
-if ! bash "$SCRIPT_DIR/smoke-check.sh" "$HEALTH_URL" "${SMOKE_ATTEMPTS:-12}" "${SMOKE_DELAY:-5}"; then
+if ! EXPECTED_CONTRACT="$EXPECTED_CONTRACT" bash "$SCRIPT_DIR/smoke-check.sh" "$HEALTH_URL" "${SMOKE_ATTEMPTS:-12}" "${SMOKE_DELAY:-5}"; then
   echo "::error::Rollback deployed but health verification failed. See docs/rollback-runbook.md"
   exit 1
 fi

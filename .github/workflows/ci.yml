@@ -98,4 +98,6 @@ jobs:
       # A failed smoke check fails the workflow visibly.
       - name: Post-deployment smoke check
         if: success() && steps.freshness.outputs.deploy == 'true'
-        run: bash .github/scripts/smoke-check.sh "https://wanderwise-at.fly.dev/healthz" 12 5
+        run: EXPECTED_CONTRACT=v2 bash .github/scripts/smoke-check.sh "https://wanderwise-at.fly.dev" 12 5
+        env:
+          READINESS_TOKEN: ${{ secrets.READINESS_TOKEN }}

@@ -18,6 +18,11 @@ on:
         description: 'Exact image to roll back to, chosen from a deployment whose smoke check passed'
         required: true
         type: string
+      expected_contract:
+        description: 'Health contract of the target image: legacy (pre-WP-02H.3B) or v2'
+        required: true
+        type: choice
+        options: [legacy, v2]
       reason:
         description: 'Reason for rollback (recorded in the run summary)'
         required: true
@@ -91,5 +96,7 @@ jobs:
       - name: Roll back and verify health
         env:
           IMAGE_INPUT: ${{ inputs.image }}
+          EXPECTED_CONTRACT: ${{ inputs.expected_contract }}
+          READINESS_TOKEN: ${{ secrets.READINESS_TOKEN }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: bash .github/scripts/rollback.sh "$IMAGE_INPUT"

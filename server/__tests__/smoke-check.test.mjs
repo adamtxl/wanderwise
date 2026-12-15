@@ -5,6 +5,7 @@
 */
 import { execFile } from 'node:child_process';
 import http from 'node:http';
+import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -41,7 +42,7 @@ function runSmoke(url, attempts = 1, delay = 0) {
     execFile(
       'bash',
       [script, url, String(attempts), String(delay)],
-      { timeout: 30000 },
+      { timeout: 30000, env: { ...process.env, EXPECTED_CONTRACT: 'legacy' } },
       (error, stdout, stderr) => {
         resolve({
           code: error ? error.code : 0,
@@ -84,7 +85,7 @@ describe('smoke-check.sh', () => {
     const url = await startServer(respond(status, body, headers));
     const result = await runSmoke(url, 2, 0);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain('Post-deployment smoke check failed');
+    expect(result.stdout).toContain('Smoke verification failed');
   });
 
   it('fails on network failure', async () => {
@@ -110,5 +111,45 @@ describe('smoke-check.sh', () => {
     const result = await runSmoke(url, 5, 0);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('attempt 3');
+  });
+});
+
+describe('smoke-check.sh v2 contract', () => {
+  function runV2(url, token = 'test-token') {
+    return new Promise((resolve) => {
+      execFile('bash', [script, url, '2', '0'],
+        { timeout: 30000, env: { ...process.env, EXPECTED_CONTRACT: 'v2', READINESS_TOKEN: token } },
+        (error, stdout) => resolve({ code: error ? error.code : 0, stdout }));
+    });
+  }
+  it('v2 passes with marker, nonce echo, fresh checked_at', async () => {
+    const url = await startServer((req, res) => {
+      if (req.url === '/healthz') {
+        res.writeHead(200, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+        return res.end('{"status":"ok"}');
+      }
+      expect(req.headers['x-readiness-token']).toBe('test-token');
+      res.writeHead(200, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: req.headers['x-readiness-nonce'], checked_at: new Date().toISOString() }));
+    });
+    expect((await runV2(url)).code).toBe(0);
+  });
+  it('v2 fails on legacy SPA HTML and never sends credential', async () => {
+    let sawToken = false;
+    const url = await startServer((req, res) => {
+      if (req.headers['x-readiness-token']) sawToken = true;
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html>spa</html>');
+    });
+    expect((await runV2(url)).code).toBe(1);
+    expect(sawToken).toBe(false);
+  });
+  it('v2 fails on stale checked_at', async () => {
+    const url = await startServer((req, res) => {
+      res.writeHead(200, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+      if (req.url === '/healthz') return res.end('{"status":"ok"}');
+      res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: req.headers['x-readiness-nonce'], checked_at: new Date(Date.now() - 3600000).toISOString() }));
+    });
+    expect((await runV2(url)).code).toBe(1);
   });
 });

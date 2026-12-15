@@ -58,6 +58,7 @@ function runRollback(env, args = []) {
           HEALTH_URL: healthUrl,
           SMOKE_ATTEMPTS: '3',
           SMOKE_DELAY: '0',
+          EXPECTED_CONTRACT: 'legacy',
           ...env,
         },
       },
