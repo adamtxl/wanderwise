@@ -7,7 +7,9 @@
 # after credential-free probe confirms X-Health-Contract: 2,
 # never to legacy or mismatched targets. Fresh random nonce per
 # attempt; redirects never followed; marker/metadata disagreement
-# fails closed.
+# fails closed. The credential is never a command argument and is not
+# inherited by any child process: it is removed from the environment
+# here and handed to curl on standard input (-H @-), for /readyz only.
 set -euo pipefail
 
 base="${1:?base URL argument is required}"
@@ -16,9 +18,6 @@ base="${base%/}"
 attempts="${2:-12}"
 delay_seconds="${3:-5}"
 expected="${EXPECTED_CONTRACT:-v2}"
-body_file="$(mktemp)"
-trap 'rm -f "$body_file"' EXIT
-
 case "$expected" in
   v2|legacy) ;;
   *) echo "::error::EXPECTED_CONTRACT must be v2 or legacy"; exit 1 ;;
@@ -27,6 +26,19 @@ if [ "$expected" = "v2" ] && [ -z "${READINESS_TOKEN:-}" ]; then
   echo "::error::READINESS_TOKEN is required for v2 verification"
   exit 1
 fi
+# One header line on stdin: a line break would inject further headers.
+case "${READINESS_TOKEN:-}" in
+  *$'\n'* | *$'\r'*)
+    echo "::error::READINESS_TOKEN must be a single line"
+    exit 1
+    ;;
+esac
+# Keep the value in this shell only: curl, python3 and openssl must not
+# inherit it.
+export -n READINESS_TOKEN
+
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
 
 probe() {
   local headers code contracts contract
@@ -92,8 +104,10 @@ sys.exit(0 if isinstance(p, dict) and p.get("status") == "ok" else 1)
   fi
   local nonce response http_code body
   nonce="$(openssl rand -hex 24)"
-  if ! response="$(curl --silent --show-error --max-time 10 \
-    -H "X-Readiness-Token: $READINESS_TOKEN" \
+  # printf is a shell builtin, so the credential reaches curl only on stdin.
+  if ! response="$(printf 'X-Readiness-Token: %s\n' "$READINESS_TOKEN" |
+    curl --silent --show-error --max-time 10 \
+    -H @- \
     -H "X-Readiness-Nonce: $nonce" \
     --write-out $'\n%{http_code}' "$base/readyz" 2>/dev/null)"; then
     return 1
