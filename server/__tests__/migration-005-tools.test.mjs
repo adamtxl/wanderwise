@@ -480,8 +480,8 @@ function statefulPsqlDir(state) {
       '  echo "NOTICE:  NO OPEN MIGRATION-005 SESSIONS"',
       'fi',
       'case "$*" in',
-      '  *expect=applied*postcheck.sql*) [ "$applied" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=applied)"; echo "BASELINE|users=1"; exit 0; }; exit 3 ;;',
-      '  *expect=rolledback*postcheck.sql*) [ "$absent" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=rolledback)"; echo "BASELINE|users=1"; exit 0; }; exit 3 ;;',
+      '  *expect=applied*postcheck.sql*) [ "$applied" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=applied)"; echo "BASELINE|users=1"; exit "${finish:-0}"; }; exit 3 ;;',
+      '  *expect=rolledback*postcheck.sql*) [ "$absent" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=rolledback)"; echo "BASELINE|users=1"; exit "${finish:-0}"; }; exit 3 ;;',
       '  *preflight.sql*) echo "NOTICE:  ALL PREFLIGHT CHECKS PASSED"; echo "BASELINE|users=1"; exit 0 ;;',
       '  *005_email_verification.rollback.sql* | *005_email_verification.sql*)',
       `    [ "\${slow:-0}" = 1 ] && ${JSON.stringify(SLEEP)} 1`,
@@ -526,6 +526,8 @@ describe('F41 migrate-005.sh never reports an unknown outcome as a rollback', ()
 
   it.each([
     ['an open migration session', { guard: 'fail', applied: 'fail', absent: 'pass' }, 'RECONCILE NOT POSSIBLE YET'],
+    ['failed applied check after success output', { guard: 'pass', applied: 'pass', absent: 'fail', finish: 2 }, 'RECONCILE NOT POSSIBLE YET'],
+    ['failed absent check after success output', { guard: 'pass', applied: 'fail', absent: 'pass', finish: 2 }, 'RECONCILE NOT POSSIBLE YET'],
     ['a partial state', { guard: 'pass', applied: 'fail', absent: 'fail' }, 'STATE UNKNOWN'],
   ])('reconcile with %s keeps the marker and exits 1', (_n, st, msg) => {
     const fake = statefulPsqlDir({ apply: 'lost', ...st });

@@ -354,12 +354,15 @@ echo "migrate-005 $STEP: host=$HOST database=$DBNAME role=$APP_ROLE synthetic=$S
 # no migration can commit while it is being decided.
 # Returns 0 classified as expected, 1 not this state, 10 guard refused.
 reconcile_check() {
-  local expect="$1" out="$PRIVATE_DIR/reconcile-$1.out"
+  local expect="$1" out="$PRIVATE_DIR/reconcile-$1.out" check_rc=0
   POSTCHECK_BASELINE=""
-  run_psql "reconcile $expect" -f "$HERE/reconcile.sql" -v expect="$expect" -f "$HERE/postcheck.sql" | tee "$out" || true
+  run_psql "reconcile $expect" -f "$HERE/reconcile.sql" -v expect="$expect" -f "$HERE/postcheck.sql" | tee "$out" || check_rc=$?
   grep -q 'NO OPEN MIGRATION-005 SESSIONS' "$out" || return 10
   grep -q "ALL POSTCHECK CHECKS PASSED (expect=$expect)" "$out" || return 1
-  POSTCHECK_BASELINE="$(baseline_of "$out")"
+  # A success notice precedes the baseline query and final ROLLBACK.
+  # A failed pipeline after that notice cannot establish either state.
+  [ "$check_rc" = 0 ] || return 10
+  POSTCHECK_BASELINE="$(baseline_of "$out")" || return 10
 }
 
 reconcile() {
