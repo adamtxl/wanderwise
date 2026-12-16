@@ -1318,8 +1318,8 @@ describe.skipIf(!pgConfig.enabled)('email verification on real PostgreSQL', () =
             column_name,
             data_type: 'numeric',
             len: null,
-            precision: null,
-            scale: null,
+            precision: 10,
+            scale: 6,
             is_nullable: 'NO',
             column_default: null,
             is_identity: 'NO',
@@ -1379,14 +1379,75 @@ describe.skipIf(!pgConfig.enabled)('email verification on real PostgreSQL', () =
           { def: 'FOREIGN KEY (map_item_id) REFERENCES map_items(id) ON DELETE CASCADE' },
         ]);
 
+        // Sequence ownership as WP-02B verified in production (2026-12-15):
+        // every serial-style sequence is owned (pg_depend 'a') by the column
+        // whose default uses it, and testtable's is its identity sequence
+        // ('i'). Same classification as the preflight's sequence section;
+        // email_verification_requests_id_seq is 005's (absent in production).
+        expect(
+          await rows(`SELECT s.relname AS sequence, t.relname AS owned_by_table,
+                             a.attname AS owned_by_column,
+                             CASE d.deptype WHEN 'a' THEN 'OWNED_SEQUENCE'
+                                            WHEN 'i' THEN 'IDENTITY_SEQUENCE' END AS classification
+                        FROM pg_class s
+                        LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass
+                             AND d.objid = s.oid AND d.refclassid = 'pg_class'::regclass
+                             AND d.deptype IN ('a', 'i')
+                        LEFT JOIN pg_class t ON t.oid = d.refobjid
+                        LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                       WHERE s.relkind = 'S' AND s.relnamespace = current_schema()::regnamespace
+                       ORDER BY s.relname`)
+        ).toEqual(
+          [
+            ['checklist_checklist_id_seq', 'checklist', 'checklist_id', 'OWNED_SEQUENCE'],
+            ['collaborators_id_seq', 'collaborators', 'id', 'OWNED_SEQUENCE'],
+            [
+              'email_verification_requests_id_seq',
+              'email_verification_requests',
+              'id',
+              'OWNED_SEQUENCE',
+            ],
+            ['items_item_id_seq', 'items', 'item_id', 'OWNED_SEQUENCE'],
+            ['itinerary_itinerary_id_seq', 'itinerary', 'itinerary_id', 'OWNED_SEQUENCE'],
+            ['map_items_id_seq', 'map_items', 'id', 'OWNED_SEQUENCE'],
+            ['packinglist_item_id_seq', 'packinglist', 'packinglist_id', 'OWNED_SEQUENCE'],
+            ['testtable_id_seq', 'testtable', 'id', 'IDENTITY_SEQUENCE'],
+            ['trip_categories_category_id_seq', 'trip_categories', 'category_id', 'OWNED_SEQUENCE'],
+            ['trips_trip_id_seq', 'trips', 'trip_id', 'OWNED_SEQUENCE'],
+            ['users_user_id_seq', 'user', 'id', 'OWNED_SEQUENCE'],
+          ].map(([sequence, owned_by_table, owned_by_column, classification]) => ({
+            sequence,
+            owned_by_table,
+            owned_by_column,
+            classification,
+          }))
+        );
+        for (const [table, column, seq] of [
+          ['"user"', 'id', 'users_user_id_seq'],
+          ['packinglist', 'packinglist_id', 'packinglist_item_id_seq'],
+          ['map_items', 'id', 'map_items_id_seq'],
+        ]) {
+          expect(
+            (await client.query('SELECT pg_get_serial_sequence($1, $2) AS s', [table, column]))
+              .rows[0].s
+          ).toBe(`${fresh.schema}.${seq}`);
+        }
+
         // A fresh database starts at 1 and fills the defaults; NOT NULL holds.
+        // numeric(10,6), as in production: coordinates round to 6 decimals.
         const inserted = await rows(`INSERT INTO map_items (title, description, longitude, latitude)
-                                     VALUES ('t', 'd', -93.2650001234, 44.9778000001)
+                                     VALUES ('t', 'd', -93.2650006234, 44.9778000001)
                                      RETURNING id, longitude::text, latitude::text,
                                                created_at IS NOT NULL AS stamped`);
         expect(inserted).toEqual([
-          { id: 1, longitude: '-93.2650001234', latitude: '44.9778000001', stamped: true },
+          { id: 1, longitude: '-93.265001', latitude: '44.977800', stamped: true },
         ]);
+        // ...and 4 integer digits at most: out-of-range values are rejected (22003).
+        await expect(
+          client.query(
+            `INSERT INTO map_items (title, description, longitude, latitude) VALUES ('t', 'd', 10000, 0)`
+          )
+        ).rejects.toMatchObject({ code: '22003' });
         await expect(
           client.query(`INSERT INTO map_items (title, longitude, latitude) VALUES ('t', 0, 0)`)
         ).rejects.toMatchObject({ code: '23502' });
@@ -1411,15 +1472,15 @@ describe.skipIf(!pgConfig.enabled)('email verification on real PostgreSQL', () =
             identity_generation: 'ALWAYS',
           },
           ...[
-            ['name', 'text'],
-            ['description', 'text'],
-            ['latitude', 'numeric'],
-            ['longitude', 'numeric'],
-          ].map(([column_name, data_type]) => ({
+            ['name', 'text', null, null],
+            ['description', 'text', null, null],
+            ['latitude', 'numeric', 10, 6],
+            ['longitude', 'numeric', 10, 6],
+          ].map(([column_name, data_type, precision, scale]) => ({
             column_name,
             data_type,
-            precision: null,
-            scale: null,
+            precision,
+            scale,
             is_nullable: 'YES',
             column_default: null,
             is_identity: 'NO',
@@ -1468,14 +1529,20 @@ describe.skipIf(!pgConfig.enabled)('email verification on real PostgreSQL', () =
         // Identity behavior: the routes' insert shape gets generated ids; an
         // explicit id is rejected (428C9) unless OVERRIDING SYSTEM VALUE; nulls allowed.
         // The client is in autocommit here, so a rejected statement changes nothing.
+        // Coordinates are numeric(10,6), as in production: rounded to 6 decimals.
         expect(
           await rows(`INSERT INTO testtable (name, description, latitude, longitude)
-                      VALUES ('n', 'd', 44.9778000001, -93.2650001234), (NULL, NULL, NULL, NULL)
+                      VALUES ('n', 'd', 44.9778000001, -93.2650006234), (NULL, NULL, NULL, NULL)
                       RETURNING id, latitude::text, longitude::text`)
         ).toEqual([
-          { id: 1, latitude: '44.9778000001', longitude: '-93.2650001234' },
+          { id: 1, latitude: '44.977800', longitude: '-93.265001' },
           { id: 2, latitude: null, longitude: null },
         ]);
+        // ...and 4 integer digits at most (22003); the failed insert uses no id
+        // value the next assertions depend on, since they name ids 1 and 99 only.
+        await expect(
+          client.query(`INSERT INTO testtable (latitude) VALUES (10000)`)
+        ).rejects.toMatchObject({ code: '22003' });
         await expect(
           client.query(`INSERT INTO testtable (id, name) VALUES (99, 'x')`)
         ).rejects.toMatchObject({ code: '428C9' });

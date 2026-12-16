@@ -3,7 +3,8 @@
 -- ex. SELECT * FROM "user";
 -- Otherwise you will have errors!
 -- The id default uses this sequence (named after the table's original name,
--- "users"), so it is declared first.
+-- "users"), so it is declared first. Production owns it by "user".id
+-- (WP-02B, 2026-12-15); the ALTER SEQUENCE after the table records that.
 CREATE SEQUENCE IF NOT EXISTS users_user_id_seq;
 
 CREATE TABLE "user" (
@@ -22,6 +23,9 @@ CREATE TABLE "user" (
     CONSTRAINT user_email_verified_requires_email
         CHECK (email_verified_at IS NULL OR email IS NOT NULL)
 );
+
+ALTER SEQUENCE users_user_id_seq OWNED BY "user".id;
+
 CREATE TABLE trips (
     trip_id SERIAL PRIMARY KEY,
     user_id integer REFERENCES "user"(id),
@@ -54,6 +58,7 @@ CREATE TABLE items (
 );
 
 -- packinglist_id's default uses this sequence, so it is declared first.
+-- Production owns it by packinglist.packinglist_id (WP-02B, 2026-12-15).
 CREATE SEQUENCE IF NOT EXISTS packinglist_item_id_seq;
 
 CREATE TABLE packinglist (
@@ -65,6 +70,8 @@ CREATE TABLE packinglist (
     item_id integer REFERENCES items(item_id) ON DELETE CASCADE ON UPDATE CASCADE,
     trip_id integer REFERENCES trips(trip_id) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+ALTER SEQUENCE packinglist_item_id_seq OWNED BY packinglist.packinglist_id;
 
 CREATE TABLE collaborators (
   id SERIAL PRIMARY KEY,
@@ -109,10 +116,14 @@ VALUES
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- map_items as it exists in production (read-only catalog metadata recovered
--- by the owner, 2026-12-11). Not an identity column: id defaults to this
--- sequence, so it is declared first. Ownership and the sequence's current
--- value are environment-specific and are not part of the reference schema.
+-- map_items as verified in production by the WP-02B read-only preflight
+-- (2026-12-15): columns, types (coordinates numeric(10,6)), nullability,
+-- defaults, primary key and sequence ownership. Not an identity column: id
+-- defaults to this sequence, so it is declared first; the sequence is owned
+-- by map_items.id, as in production. Its current value is environment-specific
+-- and is not part of the reference schema. The sequence options below come
+-- from the owner-recovered catalog metadata (2026-12-11); WP-02B did not
+-- re-read them.
 CREATE SEQUENCE map_items_id_seq
     AS integer
     INCREMENT BY 1
@@ -126,14 +137,17 @@ CREATE TABLE map_items (
     id integer NOT NULL DEFAULT nextval('map_items_id_seq'::regclass),
     title character varying(250) NOT NULL,
     description character varying(250) NOT NULL,
-    longitude numeric NOT NULL,
-    latitude numeric NOT NULL,
+    longitude numeric(10,6) NOT NULL,
+    latitude numeric(10,6) NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT map_items_pkey PRIMARY KEY (id)
 );
 
--- testtable as it exists in production (read-only catalog metadata recovered
--- by the owner, 2026-12-11). Used by upload.router.js and
+ALTER SEQUENCE map_items_id_seq OWNED BY map_items.id;
+
+-- testtable as verified in production by the WP-02B read-only preflight
+-- (2026-12-15): columns, types (coordinates numeric(10,6)), GENERATED ALWAYS
+-- identity and primary key. Used by upload.router.js and
 -- map.update.router.js. The identity sequence uses standard PostgreSQL
 -- integer identity defaults: production's sequence settings were not
 -- retrieved. The primary key creates testtable_pkey; no other index exists.
@@ -141,8 +155,8 @@ CREATE TABLE testtable (
     id integer GENERATED ALWAYS AS IDENTITY NOT NULL,
     name text,
     description text,
-    latitude numeric,
-    longitude numeric,
+    latitude numeric(10,6),
+    longitude numeric(10,6),
     CONSTRAINT testtable_pkey PRIMARY KEY (id)
 );
 

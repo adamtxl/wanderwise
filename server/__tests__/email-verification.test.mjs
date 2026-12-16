@@ -2258,7 +2258,36 @@ describe('reference schema (R5, REQ-3)', () => {
     expect([...used].filter((name) => !declared.has(name))).toEqual([]);
   });
 
-  describe('map_items matches the owner-supplied production metadata', () => {
+  // WP-02B (read-only production preflight, 2026-12-15) verified that each of
+  // these sequences is OWNED BY the column whose default uses it. SERIAL
+  // columns get the same ownership implicitly; these three are declared
+  // explicitly, so database.sql states it with ALTER SEQUENCE ... OWNED BY.
+  it('owns the explicitly declared ID sequences by their columns, as verified in production (WP-02B)', () => {
+    const statements = statementsOf(schema);
+    const owned = statements.filter((st) => /^ALTER SEQUENCE\b/i.test(st));
+    expect(owned).toEqual([
+      'ALTER SEQUENCE users_user_id_seq OWNED BY "user".id',
+      'ALTER SEQUENCE packinglist_item_id_seq OWNED BY packinglist.packinglist_id',
+      'ALTER SEQUENCE map_items_id_seq OWNED BY map_items.id',
+    ]);
+    const at = (pattern) => statements.findIndex((st) => pattern.test(st));
+    for (const [seq, table] of [
+      ['users_user_id_seq', '"user"'],
+      ['packinglist_item_id_seq', 'packinglist'],
+      ['map_items_id_seq', 'map_items'],
+    ]) {
+      const created = at(new RegExp(`^CREATE SEQUENCE (?:IF NOT EXISTS )?${seq}\\b`));
+      const tableAt = at(
+        new RegExp(`^CREATE TABLE (?:IF NOT EXISTS )?${table.replace(/"/g, '\\"')} \\(`)
+      );
+      const ownedAt = at(new RegExp(`^ALTER SEQUENCE ${seq} OWNED BY`));
+      expect(created, `${seq} declared`).toBeGreaterThanOrEqual(0);
+      expect(tableAt, `${table} created`).toBeGreaterThan(created);
+      expect(ownedAt, `${seq} owned after ${table} exists`).toBeGreaterThan(tableAt);
+    }
+  });
+
+  describe('map_items matches the verified production metadata', () => {
     const statements = statementsOf(schema);
     const indexOf = (pattern) => statements.findIndex((st) => pattern.test(st));
     const seqAt = indexOf(/^CREATE SEQUENCE (?:IF NOT EXISTS )?map_items_id_seq\b/);
@@ -2285,9 +2314,12 @@ describe('reference schema (R5, REQ-3)', () => {
         'CREATE SEQUENCE map_items_id_seq AS integer INCREMENT BY 1 MINVALUE 1 ' +
           'MAXVALUE 2147483647 START WITH 1 CACHE 1 NO CYCLE'
       );
-      // Environment-specific details stay out of the portable schema.
+      // Environment-specific details stay out of the portable schema:
+      // no role names, no current values. Ownership is structural, not
+      // environment-specific, and is pinned exactly in the OWNED BY test.
       expect(schema).not.toMatch(/neondb_owner/);
-      expect(schema).not.toMatch(/OWNED BY|setval\(|RESTART/i);
+      expect(schema).not.toMatch(/setval\(|RESTART/i);
+      expect(schema.match(/OWNED BY/gi)).toHaveLength(3);
     });
 
     it('has exactly the production columns, types, nullability and defaults', () => {
@@ -2298,15 +2330,17 @@ describe('reference schema (R5, REQ-3)', () => {
         "id integer NOT NULL DEFAULT nextval('map_items_id_seq'::regclass)",
         'title character varying(250) NOT NULL',
         'description character varying(250) NOT NULL',
-        'longitude numeric NOT NULL',
-        'latitude numeric NOT NULL',
+        'longitude numeric(10,6) NOT NULL',
+        'latitude numeric(10,6) NOT NULL',
         'created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP',
         'CONSTRAINT map_items_pkey PRIMARY KEY (id)',
       ]);
     });
 
     it('has the primary key and no other constraint, identity or index', () => {
-      expect(statements[tableAt]).not.toMatch(/IDENTITY|UNIQUE|CHECK|REFERENCES|numeric\(/i);
+      expect(statements[tableAt]).not.toMatch(/IDENTITY|UNIQUE|CHECK|REFERENCES/i);
+      // Coordinates are numeric(10,6) as in production, never another numeric form.
+      expect(statements[tableAt]).not.toMatch(/numeric(?!\(10,6\))/i);
       expect(
         statements.filter(
           (st) => /^CREATE (UNIQUE )?INDEX/i.test(st) && /\bON map_items\b/.test(st)
@@ -2316,7 +2350,7 @@ describe('reference schema (R5, REQ-3)', () => {
     });
   });
 
-  describe('testtable matches the owner-supplied production metadata', () => {
+  describe('testtable matches the verified production metadata', () => {
     const statements = statementsOf(schema);
     const matching = statements.filter((st) =>
       /^CREATE TABLE (?:IF NOT EXISTS )?"?testtable"?\s*\(/i.test(st)
@@ -2333,16 +2367,17 @@ describe('reference schema (R5, REQ-3)', () => {
         'id integer GENERATED ALWAYS AS IDENTITY NOT NULL',
         'name text',
         'description text',
-        'latitude numeric',
-        'longitude numeric',
+        'latitude numeric(10,6)',
+        'longitude numeric(10,6)',
         'CONSTRAINT testtable_pkey PRIMARY KEY (id)',
       ]);
     });
 
     it('adds no default, BY DEFAULT identity, sequence option or other constraint', () => {
       expect(table).not.toMatch(
-        /DEFAULT|BY DEFAULT|START|INCREMENT|CACHE|UNIQUE|CHECK|REFERENCES|serial|numeric\(/i
+        /DEFAULT|BY DEFAULT|START|INCREMENT|CACHE|UNIQUE|CHECK|REFERENCES|serial/i
       );
+      expect(table).not.toMatch(/numeric(?!\(10,6\))/i);
     });
 
     it('relies on the primary key for its only index and is never altered or re-sequenced', () => {

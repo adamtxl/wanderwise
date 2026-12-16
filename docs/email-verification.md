@@ -582,9 +582,11 @@ The PG tests build their own schema in a random `ww_t_<hex>` schema; they do
 not need `database.sql` to be loaded first. One scenario
 (`reference-schema-init`) loads `database.sql` itself into a second, empty
 `ww_t_<hex>` schema in one transaction, checks `map_items` and its sequence
-and `testtable` (columns, `GENERATED ALWAYS` identity, primary key, and that
-an explicit `id` is rejected without `OVERRIDING SYSTEM VALUE`) against the
-production metadata, applies 005 over it, and drops that schema.
+and `testtable` (columns, `numeric(10,6)` coordinates, `GENERATED ALWAYS`
+identity, primary key, and that an explicit `id` is rejected without
+`OVERRIDING SYSTEM VALUE`) and every sequence's ownership against the
+production metadata (WP-02B, 2026-12-15), applies 005 over it, and drops
+that schema.
 
 The guard (`server/__tests__/helpers/pg-synthetic.mjs`) reads only
 `WW_PG_TEST_DATABASE_URL`, never `DATABASE_URL` or `.env`. Before connecting
@@ -732,12 +734,18 @@ parser's depth limit), `stream.not.readable` and `entity.verify.failed`. A
 test checks the list against the installed sources. Every other error is
 passed on unchanged.
 
-**D4. `map_items_id_seq` ownership: deferred to WP-02B.** `database.sql`
-keeps the sequence without `OWNED BY`, as now. Whether to add
-`ALTER SEQUENCE map_items_id_seq OWNED BY map_items.id;` is decided in
-WP-02B, after a read-only check of production
-(`SELECT pg_get_serial_sequence('map_items', 'id')`). WW-02B.2 makes no
-change.
+**D4. Reference-schema sequence ownership and coordinate types: resolved by
+WP-02B.** The WP-02B read-only production preflight (2026-12-15) found
+`users_user_id_seq`, `packinglist_item_id_seq` and `map_items_id_seq` each
+`OWNED BY` the column whose default uses it, and `map_items` and `testtable`
+coordinates typed `numeric(10,6)`. `database.sql` now records the same:
+`ALTER SEQUENCE ... OWNED BY` for the three sequences, after each table is
+created, and `numeric(10,6)` latitude and longitude on both tables. The
+static reference-schema tests and the CMD-PG scenario `reference-schema-init`
+check both, including the full sequence-ownership classification. These are
+repository baseline corrections only: production already has this state, and
+nothing is applied to any database. Sequence current values and role names
+stay out of the reference schema.
 
 **D5. Unauthenticated response and APP_ORIGIN hosts.** An unauthenticated
 `POST /request` returns `401` with
