@@ -66,8 +66,16 @@ secret fails it visibly.
 Rotation: run the procedure's `replace` (both copies, the same way),
 then apply the staged Fly value with the next deploy. The server
 also accepts `READINESS_TOKEN_PREVIOUS` as an overlap value during a
-rotation; if used, set and later unset it the same way, on standard
-input with `fly secrets import --stage`, never as an argument.
+rotation. If used, set it like the token itself: on standard input
+with `fly secrets import --stage`, never as an argument. Remove it,
+once the new value is verified, by name only (no value is involved):
+
+```sh
+fly secrets unset READINESS_TOKEN_PREVIOUS --stage -a wanderwise-at
+```
+
+A staged removal, like a staged value, changes nothing on running
+machines; it takes effect when the app is next deployed.
 
 Rollback to a legacy image ignores the secret; no credential is
 sent to legacy or mismatched targets. WW-02B.2 coordination:
