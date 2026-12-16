@@ -224,38 +224,78 @@ router.put('/:id', rejectUnauthenticated, (req, res) => {
     });
 });
 
-// Delete a trip
-router.delete('/:id', rejectUnauthenticated, (req, res) => {
+// Delete a trip (WP-02E.1). Owner-only, transactional: lock the
+// trip row, remove collaborator memberships (collaborators.trip_id
+// FK is NO ACTION), delete the trip, commit. Success only after
+// COMMIT. Missing/unauthorized trips return the existing
+// non-disclosing 404 without modifying anything. The FOR UPDATE
+// lock conflicts with the KEY SHARE lock a concurrent collaborator
+// INSERT takes via its FK, and serializes concurrent deletions:
+// the loser re-reads after the winner commits and gets 404.
+router.delete('/:id', rejectUnauthenticated, async (req, res) => {
   const tripId = req.params.id;
   const userId = req.user.id;
-
-  const query = `
-        DELETE FROM "trips"
-        WHERE "trip_id" = $1 AND "user_id" = $2
-        RETURNING *;
-    `;
-
-  pool
-    .query(query, [tripId, userId])
-    .then((result) => {
-      if (result.rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: 'Trip not found',
-        });
-      }
-      res.status(200).json({
-        success: true,
-        message: 'Trip deleted successfully',
-      });
-    })
-    .catch((err) => {
-      console.error('Error deleting trip:', err);
-      res.status(500).json({
+  let client;
+  let discard = false;
+  let rollbackAttempted = false;
+  const rollbackOnce = async () => {
+    if (rollbackAttempted) return;
+    rollbackAttempted = true;
+    try {
+      await client.query('ROLLBACK');
+    } catch (err) {
+      discard = true;
+      console.error('Error deleting trip: rollback failed');
+      throw err;
+    }
+  };
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    console.error('Error deleting trip: connection acquisition failed');
+    return res.status(503).json({ success: false, message: 'Internal server error' });
+  }
+  try {
+    await client.query('BEGIN');
+    const locked = await client.query(
+      'SELECT "trip_id" FROM "trips" WHERE "trip_id" = $1 AND "user_id" = $2 FOR UPDATE',
+      [tripId, userId]
+    );
+    if (locked.rows.length === 0) {
+      await rollbackOnce();
+      return res.status(404).json({ success: false, message: 'Trip not found' });
+    }
+    await client.query('DELETE FROM "collaborators" WHERE "trip_id" = $1', [tripId]);
+    const deleted = await client.query(
+      'DELETE FROM "trips" WHERE "trip_id" = $1 AND "user_id" = $2 RETURNING "trip_id"',
+      [tripId, userId]
+    );
+    if (deleted.rows.length !== 1) {
+      throw new Error('trip deletion did not affect exactly one row');
+    }
+    try {
+      await client.query('COMMIT');
+    } catch (err) {
+      discard = true;
+      console.error('Error deleting trip: commit outcome uncertain');
+      return res.status(500).json({
         success: false,
+        code: 'DELETE_COMMIT_UNCERTAIN',
         message: 'Internal server error',
       });
-    });
+    }
+    return res.status(200).json({ success: true, message: 'Trip deleted successfully' });
+  } catch (err) {
+    try {
+      await rollbackOnce();
+    } catch (rollbackErr) {
+      // rollbackOnce already marked the client for disposal.
+    }
+    console.error('Error deleting trip');
+    return res.status(500).json({ success: false, message: 'Internal server error' });
+  } finally {
+    if (client) client.release(discard ? new Error('discard client') : undefined);
+  }
 });
 
 // Get the itineraries in a specific trip.

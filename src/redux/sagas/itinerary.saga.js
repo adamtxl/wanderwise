@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { put, takeEvery, call } from 'redux-saga/effects';
+import { put, takeEvery, takeLatest, call, select } from 'redux-saga/effects';
 
 // Worker Saga: will be fired on "FETCH_ITINERARIES" actions
 function* fetchItineraries(action) {
@@ -21,15 +21,26 @@ function* addItinerary(action) {
     const newItineraryId = response.data?.data?.itinerary_id || response.data?.id;
 
     yield put({ type: 'FETCH_ITINERARIES', payload: action.payload.tripId });
-    yield put({ type: 'FETCH_ITINERARIES_WITH_MAP_ITEMS', payload: action.payload.tripId });
 
-    // Use map_item_id from the itinerary object, not a non-existent mapItemId field
+    // WP-02G.2A F8: saga is the authoritative owner of linking.
+    // Confirm the link before refreshing trip-level joined map
+    // data, so the refresh cannot store stale pre-link data.
     const mapItemId = action.payload.itinerary?.map_item_id;
     if (newItineraryId && mapItemId) {
-      yield put({
-        type: 'ADD_ITINERARY_MAP_ITEM',
-        payload: { itinerary_id: newItineraryId, map_item_id: mapItemId },
+      yield call(axios.post, `/api/itinerary/${newItineraryId}/map-items`, {
+        map_item_id: mapItemId,
       });
+      yield put({ type: 'FETCH_ITINERARY_MAP_ITEMS', payload: newItineraryId });
+    }
+    // WP-02G.2A F10: only refresh joined-map data if this trip is
+    // still the viewed one. The mutation above always completes;
+    // navigating away suppresses only the refresh dispatch, so it
+    // cannot supersede the destination trip via takeLatest.
+    const activeTripId = yield select(
+      (state) => state.itineraries?.activeJoinedMapTripId
+    );
+    if (activeTripId == null || String(activeTripId) === String(action.payload.tripId)) {
+      yield put({ type: 'FETCH_ITINERARIES_WITH_MAP_ITEMS', payload: action.payload.tripId });
     }
   } catch (error) {
     console.log('Error with adding itinerary:', error?.response?.status);
@@ -77,60 +88,17 @@ function* deleteItinerary(action) {
   }
 }
 
-// Worker Saga: Fetch map items for an itinerary
-function* fetchItineraryMapItems(action) {
-  try {
-    const response = yield call(axios.get, `/api/itinerary_map_items/${action.payload}`);
-    yield put({ type: 'SET_ITINERARY_MAP_ITEMS', payload: response.data });
-  } catch (error) {
-    console.error('Error fetching itinerary map items:', error?.response?.status);
-  }
-}
-
-// Worker Saga: Add a map item to an itinerary
-function* addItineraryMapItem(action) {
-  try {
-    const { itinerary_id, map_item_id } = action.payload;
-    yield call(axios.post, '/api/itinerary_map_items', { itinerary_id, map_item_id });
-    yield put({ type: 'FETCH_ITINERARY_MAP_ITEMS', payload: itinerary_id }); // Re-fetch after adding
-  } catch (error) {
-    console.error('Error adding itinerary map item:', error?.response?.status);
-  }
-}
-
-// Worker Saga: Update a map item
-function* updateItineraryMapItem(action) {
-  try {
-    const { id, itinerary_id, map_item_id } = action.payload;
-    yield call(axios.put, `/api/itinerary_map_items/${id}`, { itinerary_id, map_item_id });
-    yield put({ type: 'FETCH_ITINERARY_MAP_ITEMS', payload: itinerary_id }); // Re-fetch after updating
-  } catch (error) {
-    console.error('Error updating itinerary map item:', error?.response?.status);
-  }
-}
-
-// Worker Saga: Delete a map item
-function* deleteItineraryMapItem(action) {
-  try {
-    const { id, itinerary_id } = action.payload;
-    yield call(axios.delete, `/api/itinerary_map_items/${id}`);
-    yield put({ type: 'FETCH_ITINERARY_MAP_ITEMS', payload: itinerary_id }); // Re-fetch after deleting
-  } catch (error) {
-    console.error('Error deleting itinerary map item:', error?.response?.status);
-  }
-}
-
 function* itinerarySaga() {
   yield takeEvery('FETCH_ITINERARIES', fetchItineraries);
   yield takeEvery('ADD_ITINERARY', addItinerary);
   yield takeEvery('UPDATE_ITINERARY', updateItinerary);
   yield takeEvery('DELETE_ITINERARY', deleteItinerary);
-  yield takeEvery('FETCH_ITINERARIES_WITH_MAP_ITEMS', fetchItinerariesWithMapItems);
+  // WP-02G.2A F9: read-only joined-map fetch uses takeLatest so a
+  // superseded request (same trip or after navigation) can never
+  // commit stale results over a newer response. Mutations remain
+  // takeEvery and are never cancelled by this watcher.
+  yield takeLatest('FETCH_ITINERARIES_WITH_MAP_ITEMS', fetchItinerariesWithMapItems);
 
-  yield takeEvery('FETCH_ITINERARY_MAP_ITEMS', fetchItineraryMapItems);
-  yield takeEvery('ADD_ITINERARY_MAP_ITEM', addItineraryMapItem);
-  yield takeEvery('UPDATE_ITINERARY_MAP_ITEM', updateItineraryMapItem);
-  yield takeEvery('DELETE_ITINERARY_MAP_ITEM', deleteItineraryMapItem);
 }
 
 export default itinerarySaga;

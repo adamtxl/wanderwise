@@ -7,6 +7,7 @@ const {
   requireTripAccess,
   requireItineraryAccess,
 } = require('../modules/trip-access');
+const { linkMapItem } = require('../modules/map-link');
 
 // retrieving itineraries
 router.get('/:trip_id/itineraries', rejectUnauthenticated, (req, res) => {
@@ -178,37 +179,28 @@ router.delete('/:itineraryId', rejectUnauthenticated, (req, res) => {
     });
 });
 
-// Link a map item to an itinerary
+// Link a map item to an itinerary (idempotent, WP-02G.2A F7)
 router.post(
   '/:itinerary_id/map-items',
   rejectUnauthenticated,
   requireItineraryAccess((req) => req.params.itinerary_id),
-  (req, res) => {
-    const itineraryId = req.params.itinerary_id;
-    const { map_item_id } = req.body;
-
-    const query = `
-        INSERT INTO itinerary_map_items (itinerary_id, map_item_id)
-        VALUES ($1, $2)
-        RETURNING *;
-    `;
-
-    pool
-      .query(query, [itineraryId, map_item_id])
-      .then((result) =>
-        res.status(201).json({
-          success: true,
-          data: result.rows[0],
-          message: 'Map item linked to itinerary successfully',
-        })
-      )
-      .catch((err) => {
-        console.error('Error linking map item:', err);
-        res.status(500).json({
-          success: false,
-          message: 'Internal server error',
-        });
+  async (req, res) => {
+    try {
+      const result = await linkMapItem(pool, req.params.itinerary_id, req.body.map_item_id);
+      if (!result) {
+        return res.status(409).json({ success: false, message: 'Link conflict, please retry' });
+      }
+      return res.status(result.created ? 201 : 200).json({
+        success: true,
+        data: result.row,
+        message: result.created
+          ? 'Map item linked to itinerary successfully'
+          : 'Map item already linked to itinerary',
       });
+    } catch (err) {
+      console.error('Error linking map item');
+      return res.status(500).json({ success: false, message: 'Internal server error' });
+    }
   }
 );
 
