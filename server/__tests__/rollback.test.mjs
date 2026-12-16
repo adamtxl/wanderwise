@@ -6,10 +6,12 @@ import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import { execFile } from 'child_process';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import http from 'http';
 import process from 'process';
 import { setTimeout } from 'timers';
+
+import { hermeticPath } from './helpers/hermetic-exec.mjs';
 
 const root = process.cwd();
 const rollbackSh = join(root, '.github/scripts/rollback.sh');
@@ -47,14 +49,27 @@ elif [ "$1" = "deploy" ]; then sleep ${deployDelay}; exit ${deployExit}; fi
   return { script, log, dir };
 }
 
+// Executable allowlist for rollback.sh and smoke-check.sh: the stub flyctl
+// (named by FLYCTL), then exactly the tools they use. Built at load time; it
+// throws, failing the file before any test runs, if a real flyctl, fly or gh
+// would be reachable. flock is optional (macOS has none; those tests fail
+// as before without a stand-in on PATH). No inherited environment.
+const BIN = hermeticPath({
+  tools: ['bash', 'env', 'dirname', 'curl', 'awk', 'mktemp', 'rm', 'sleep', 'python3', 'openssl', 'cat', 'tr', 'head', 'grep', 'sed', 'date', 'seq'],
+  optional: ['flock'],
+});
+
 function runRollback(env, args = []) {
+  const fakes = env.FLYCTL ? [{ dir: dirname(env.FLYCTL), names: ['flyctl'] }] : [];
   return new Promise((resolve) => {
     execFile(
-      'bash',
+      BIN.real.bash,
       [rollbackSh, ...args],
       {
         env: {
-          ...process.env,
+          PATH: BIN.withFakes(fakes),
+          HOME: mkdtempSync(join(tmpdir(), 'wp01d-home-')),
+          TMPDIR: tmpdir(),
           HEALTH_URL: healthUrl,
           SMOKE_ATTEMPTS: '3',
           SMOKE_DELAY: '0',
