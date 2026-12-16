@@ -2,26 +2,24 @@ const express = require('express');
 const pool = require('../modules/pool');
 const router = express.Router();
 const { rejectUnauthenticated } = require('../modules/authentication-middleware');
-const { accessibleItineraryIds, requireItineraryAccess } = require('../modules/trip-access');
+const { requireItineraryAccess } = require('../modules/trip-access');
+const { linkMapItem } = require('../modules/map-link');
 
-// Create a new map item
+// Create a link (idempotent, WP-02G.2A F7; bare-row shape preserved)
 router.post(
   '/',
   rejectUnauthenticated,
   requireItineraryAccess((req) => req.body.itinerary_id),
   async (req, res) => {
-    const { itinerary_id, map_item_id } = req.body;
-    const query = `
-        INSERT INTO itinerary_map_items (itinerary_id, map_item_id)
-        VALUES ($1, $2) RETURNING *;
-    `;
-
     try {
-      const result = await pool.query(query, [itinerary_id, map_item_id]);
-      res.status(201).json(result.rows[0]);
+      const result = await linkMapItem(pool, req.body.itinerary_id, req.body.map_item_id);
+      if (!result) {
+        return res.status(409).json({ error: 'Link conflict, please retry' });
+      }
+      return res.status(result.created ? 201 : 200).json(result.row);
     } catch (error) {
-      console.error('Error in POST /itinerary_map_items:', error);
-      res.status(500).json({ error: 'Failed to create map item' });
+      console.error('Error in POST /itinerary_map_items');
+      return res.status(500).json({ error: 'Failed to create map item' });
     }
   }
 );
@@ -47,52 +45,10 @@ router.get(
   }
 );
 
-// Update an existing map item
-router.put(
-  '/:id',
-  rejectUnauthenticated,
-  requireItineraryAccess((req) => req.body.itinerary_id),
-  async (req, res) => {
-    const { id } = req.params;
-    const { itinerary_id, map_item_id } = req.body;
-    const query = `
-        UPDATE itinerary_map_items
-        SET itinerary_id = $1, map_item_id = $2
-        WHERE id = $3 AND itinerary_id IN (${accessibleItineraryIds('$4')})
-        RETURNING *;
-    `;
-
-    try {
-      const result = await pool.query(query, [itinerary_id, map_item_id, id, req.user.id]);
-      if (result.rowCount === 0) {
-        return res.status(404).json({ error: 'Map item not found' });
-      }
-      res.status(200).json(result.rows[0]);
-    } catch (error) {
-      console.error('Error in PUT /itinerary_map_items:', error);
-      res.status(500).json({ error: 'Failed to update map item' });
-    }
-  }
-);
-
-// Delete a map item
-router.delete('/:id', rejectUnauthenticated, async (req, res) => {
-  const query = `
-        DELETE FROM itinerary_map_items
-        WHERE id = $1 AND itinerary_id IN (${accessibleItineraryIds('$2')})
-        RETURNING *;
-    `;
-
-  try {
-    const result = await pool.query(query, [req.params.id, req.user.id]);
-    if (result.rowCount === 0) {
-      return res.status(404).json({ error: 'Map item not found' });
-    }
-    res.status(200).json(result.rows[0]);
-  } catch (error) {
-    console.error('Error in DELETE /itinerary_map_items:', error);
-    res.status(500).json({ error: 'Failed to delete map item' });
-  }
-});
+// WP-02G.2A: PUT/DELETE /:id retired. They filtered on a
+// nonexistent id column (composite PK is itinerary_id +
+// map_item_id) and always failed. Caller inventory: no frontend
+// caller remains; unlinking uses
+// DELETE /api/itinerary/:itinerary_id/map-items/:map_item_id.
 
 module.exports = router;
