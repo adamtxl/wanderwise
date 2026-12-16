@@ -1479,3 +1479,35 @@ describe('captured output (REQ-13, AC-14, AC-23)', () => {
     expect(Buffer.byteLength(output)).toBeGreaterThan(0);
   });
 });
+
+// ===========================================================================
+describe('F42 effective-flag probe contract (scripts/email-verification-flag-state.sh probe)', () => {
+  // The owner's post-deploy probe sends a credential-free GET to the request
+  // path and reads the gate's answer. Pin that answer, and that it touches
+  // nothing, for every way the variable can be set.
+  const unset = (() => {
+    const env = baseEnv();
+    delete env.EMAIL_VERIFICATION_ENABLED;
+    return env;
+  })();
+  it.each([
+    ['unset', unset, 404],
+    ['false', baseEnv({ EMAIL_VERIFICATION_ENABLED: 'false' }), 404],
+    ['TRUE', baseEnv({ EMAIL_VERIFICATION_ENABLED: 'TRUE' }), 404],
+    ['1', baseEnv({ EMAIL_VERIFICATION_ENABLED: '1' }), 404],
+    ['true', baseEnv({ EMAIL_VERIFICATION_ENABLED: 'true' }), 405],
+  ])('flag %s: GET %s is answered by the gate alone', async (_n, env, status) => {
+    const h = await harness({ env });
+    const res = await h.call({ method: 'GET', path: REQUEST });
+    expect(res.status).toBe(status);
+    if (status === 404) {
+      expect(res.body).toEqual(NOT_FOUND_BODY);
+      expect(res.headers.allow).toBeUndefined();
+    } else {
+      expect(res.headers.allow).toBe('POST');
+    }
+    zeroEffects(h);
+    expect(h.sess.calls).toEqual([]);
+    expect(h.sess.storeCalls()).toBe(0);
+  });
+});

@@ -378,6 +378,37 @@ database do not depend on it.
 | `APP_ORIGIN`                 | An origin with no path, query, fragment or credentials, printable ASCII only (punycode for international hosts). `https` in production; `http` only for `localhost`, `127.0.0.1` or `[::1]` outside production. Equivalent spellings (any case, a default port, one trailing `/`) are accepted and the link uses the canonical `url.origin`. Missing or invalid: `/request` returns 503 before any token is created. Never derived from `Host` or `X-Forwarded-*`. |
 | `EMAIL_*`, `RESEND_API_KEY`  | As in [transactional-email.md](transactional-email.md).                                                                                                                                                                                                                                                                                                                                                                                                            |
 
+### Effective flag check
+
+A list of Fly secret names does not show the flag's effective value: the
+variable can also come from a machine's config (`fly.toml` `[env]` or a
+per-machine setting), and a listed secret's value is not shown. What counts
+is the environment of each running server. The read-only check is
+`scripts/email-verification-flag-state.sh` (owner-run; it prints machine
+ids, states and classifications only: never the value, any other variable,
+digests or credentials):
+
+- `runtime` (before and after a deploy): for each started machine,
+  `fly ssh console --machine <id> -C "node -p process.env.EMAIL_VERIFICATION_ENABLED"`,
+  classified in the shell as `unset`, `set-not-true` or `true`. A stopped
+  machine is judged from its machine config, and only when no secret of
+  that name exists; otherwise it is unknown. Wake machines first
+  (`curl -s https://wanderwise-at.fly.dev/healthz`).
+- `probe` (after the WW-02B.2 deploy): for each machine, a credential-free
+  `GET /api/user/email-verification/request` routed to that machine with the
+  `fly-force-instance-id` header. The flag gate answers it before any
+  session, cookie or database work (pinned in
+  `email-verification.app.test.mjs`, "F42 effective-flag probe contract"):
+  `404` with `{"code":"NOT_FOUND"}` is disabled, `405` with `Allow: POST` is
+  enabled, anything else (an older image's HTML, an error, no answer) is
+  unknown. This is the authoritative check of the live process.
+
+Exit 0 only when every machine is disabled. Exit 1 (enabled somewhere) and
+exit 3 (unknown: a failed, malformed or incomplete lookup, or a machine that
+could not be judged) both **block a release**. `fly.toml`, the `Dockerfile`
+and `.dockerignore` are pinned by a test so that the flag cannot come from
+the image or from a shipped `.env`.
+
 ## 9. Migration 005
 
 Run only on a database you are authorized to change. Against anything but a
@@ -509,11 +540,16 @@ Each item is an owner action. None was performed in WW-02B.2.
        Since WP-01A, merging to `master` is the deployment: CI verifies the
        commit, deploys it, then runs the post-deploy smoke check (health v2
        fresh `/readyz` verification, docs/health-contract.md and
-       docs/ci-deployment.md). Confirm the flag is unset or `false` in Fly
-       secrets before merging, and that the smoke check passed after.
-2. [ ] Apply and verify migration 005 in production through the separately
-       authorized procedure in migration-005-runbook.md (development
-       rehearsal first).
+       docs/ci-deployment.md). Before merging,
+       `email-verification-flag-state.sh runtime` must print
+       `RESULT: DISABLED on every machine.` (section 8, "Effective flag
+       check"); unknown blocks the merge. After the deploy, the smoke check
+       must pass and both `runtime` and `probe` must report DISABLED; if
+       either reports enabled or unknown, stop and roll back (WP-01D).
+2. [ ] Apply and verify migration 005 in production through
+       migration-005-runbook.md: independent backup and restore drill,
+       rehearsal, restore point and the production run, each separately
+       authorized (runbook section 4).
 3. [ ] Deploy the WW-02B.3 frontend.
 4. [ ] Configure production email credentials (transactional-email.md) and
        `APP_ORIGIN` (`https://...`).
