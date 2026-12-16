@@ -58,6 +58,7 @@ function runRollback(env, args = []) {
           HEALTH_URL: healthUrl,
           SMOKE_ATTEMPTS: '3',
           SMOKE_DELAY: '0',
+          EXPECTED_CONTRACT: 'legacy',
           ...env,
         },
       },
@@ -334,5 +335,77 @@ describe('workflow input validation', () => {
       expect(check('Rollback')).resolves.not.toBe(0),
       expect(check(' ROLLBACK')).resolves.not.toBe(0),
     ]);
+  });
+});
+
+describe('F4 prerequisites before flyctl', () => {
+  it.each([
+    ['invalid contract', { EXPECTED_CONTRACT: 'bogus' }],
+    ['v2 missing token', { EXPECTED_CONTRACT: 'v2', READINESS_TOKEN: '' }],
+  ])('%s: zero deployment commands', async (_n, env) => {
+    const { script, log, dir } = stubFlyctl({ releases });
+    const result = await runRollback(
+      { FLYCTL: script, LOCK_FILE: join(dir, 'lock'), ...env },
+      ['registry.fly.io/wanderwise-at:git-good']
+    );
+    expect(result.code).not.toBe(0);
+    const logged = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    expect(logged).not.toContain('deploy');
+  });
+  it('legacy rollback works without readiness token', async () => {
+    const { script, dir } = stubFlyctl({ releases });
+    const result = await runRollback(
+      { FLYCTL: script, LOCK_FILE: join(dir, 'lock'), EXPECTED_CONTRACT: 'legacy', READINESS_TOKEN: '' },
+      ['registry.fly.io/wanderwise-at:git-good']
+    );
+    expect(result.code).toBe(0);
+  });
+});
+
+describe('F39 readiness credential is not inherited by flyctl', () => {
+  const TOKEN = 'f39-rollback-synthetic-credential-5e8a';
+  it.each(['v2', 'legacy'])('%s rollback: flyctl never sees the token; only a v2 smoke check sends it', async (contract) => {
+    const seen = { readyzTokens: [] };
+    const server = http.createServer((req, res) => {
+      const marker = contract === 'v2' ? { 'X-Health-Contract': '2' } : {};
+      res.writeHead(200, { ...marker, 'Content-Type': 'application/json' });
+      if (req.url === '/healthz') return res.end('{"status":"ok"}');
+      seen.readyzTokens.push(req.headers['x-readiness-token']);
+      res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: req.headers['x-readiness-nonce'], checked_at: new Date().toISOString() }));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const dir = mkdtempSync(join(tmpdir(), 'f39-rb-'));
+    const log = join(dir, 'flyctl.log');
+    const fly = join(dir, 'flyctl');
+    writeFileSync(fly, `#!/usr/bin/env bash
+{
+  if [[ "$1" == deploy ]]; then echo DEPLOY; fi
+  if [[ -n "\${READINESS_TOKEN+x}" || "$*" == *"${TOKEN}"* ]] || env | grep -Fq -- "${TOKEN}"; then
+    echo CREDENTIAL_PRESENT
+  fi
+} >> ${JSON.stringify(log)}
+exit 0
+`);
+    chmodSync(fly, 0o755);
+    try {
+      const result = await runRollback(
+        {
+          FLYCTL: fly,
+          LOCK_FILE: join(dir, 'lock'),
+          HEALTH_URL: `http://127.0.0.1:${server.address().port}`,
+          SMOKE_ATTEMPTS: '1',
+          EXPECTED_CONTRACT: contract,
+          READINESS_TOKEN: TOKEN,
+        },
+        ['registry.fly.io/wanderwise-at:git-good']
+      );
+      expect(result.code).toBe(0);
+      const logged = readFileSync(log, 'utf8');
+      expect(logged.trim()).toBe('DEPLOY');
+      expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
+      expect(seen.readyzTokens).toEqual(contract === 'v2' ? [TOKEN] : []);
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
   });
 });

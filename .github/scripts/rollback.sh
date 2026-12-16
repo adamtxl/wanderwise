@@ -20,7 +20,24 @@ set -euo pipefail
 
 FLYCTL="${FLYCTL:-flyctl}"
 FLY_APP="${FLY_APP:-wanderwise-at}"
-HEALTH_URL="${HEALTH_URL:-https://wanderwise-at.fly.dev/healthz}"
+HEALTH_URL="${HEALTH_URL:-https://wanderwise-at.fly.dev}"
+EXPECTED_CONTRACT="${EXPECTED_CONTRACT:-}"
+case "$EXPECTED_CONTRACT" in
+  legacy) ;;
+  v2)
+    if [ -z "${READINESS_TOKEN:-}" ]; then
+      echo "::error::READINESS_TOKEN is required for v2 rollback verification"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "::error::EXPECTED_CONTRACT must be affirmatively declared as legacy or v2"
+    exit 1
+    ;;
+esac
+# flyctl and every other child must not inherit the readiness credential;
+# only the v2 smoke check below receives it.
+export -n READINESS_TOKEN
 LOCK_FILE="${LOCK_FILE:-/tmp/wanderwise-rollback.lock}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -54,7 +71,18 @@ if ! "$FLYCTL" deploy --app "$FLY_APP" --image "$IMAGE"; then
 fi
 
 echo "Verifying health at $HEALTH_URL"
-if ! bash "$SCRIPT_DIR/smoke-check.sh" "$HEALTH_URL" "${SMOKE_ATTEMPTS:-12}" "${SMOKE_DELAY:-5}"; then
+run_smoke() {
+  if [ "$EXPECTED_CONTRACT" = "v2" ]; then
+    # A prefix assignment: the value goes to this one child's environment,
+    # never into an argument list.
+    READINESS_TOKEN="$READINESS_TOKEN" EXPECTED_CONTRACT="$EXPECTED_CONTRACT" \
+      bash "$SCRIPT_DIR/smoke-check.sh" "$HEALTH_URL" "${SMOKE_ATTEMPTS:-12}" "${SMOKE_DELAY:-5}"
+  else
+    EXPECTED_CONTRACT="$EXPECTED_CONTRACT" \
+      bash "$SCRIPT_DIR/smoke-check.sh" "$HEALTH_URL" "${SMOKE_ATTEMPTS:-12}" "${SMOKE_DELAY:-5}"
+  fi
+}
+if ! run_smoke; then
   echo "::error::Rollback deployed but health verification failed. See docs/rollback-runbook.md"
   exit 1
 fi

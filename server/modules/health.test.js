@@ -16,7 +16,7 @@ let server;
 
 async function startApp(pool, options = {}) {
   const app = express();
-  app.get('/healthz', createHealthHandler({ pool, ...options }));
+  app.get('/healthz', createHealthHandler({ pool, startupBackoffMs: [0, 5, 5, 5], ...options }));
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', resolve);
   });
