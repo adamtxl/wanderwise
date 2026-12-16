@@ -1415,20 +1415,117 @@ describe('never rejects (AC-11)', () => {
   });
 });
 
-describe('isolation (AC-12)', () => {
-  it('server.js and the routes do not load server/email', () => {
-    const serverDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-    const files = [path.join(serverDir, 'server.js')];
-    const routesDir = path.join(serverDir, 'routes');
-    for (const name of fs.readdirSync(routesDir)) {
-      if (name.endsWith('.js')) files.push(path.join(routesDir, name));
+// WW-02B.2 (REQ-17) narrows this test: only the email verification router
+// may load server/email, and only emailService and the verification
+// template. The scan also catches the index form require('../email').
+const ISOLATION_SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ISOLATION_EMAIL_DIR = path.join(ISOLATION_SERVER_DIR, 'email');
+const ISOLATION_ALLOWED = Object.freeze({
+  [path.join(ISOLATION_SERVER_DIR, 'routes', 'email-verification.router.js')]: [
+    'emailService',
+    'templates/emailVerification',
+  ],
+});
+
+// Every server/email module a source file loads, as paths relative to
+// server/email without '.js' ('index' for the directory itself). Resolves
+// relative require/import specifiers against the file's directory, and
+// flags any path.join/path.resolve require that names an 'email' segment.
+const emailModulesLoadedBy = (file, source) => {
+  const found = [];
+  const literal = /\b(?:require|import)\s*\(\s*(['"`])([^'"`]+)\1\s*\)|\bfrom\s+(['"])([^'"]+)\3/g;
+  for (const match of source.matchAll(literal)) {
+    const spec = match[2] ?? match[4];
+    if (!spec.startsWith('.') && !path.isAbsolute(spec)) continue;
+    const resolved = path.resolve(path.dirname(file), spec);
+    const rel = path.relative(ISOLATION_EMAIL_DIR, resolved);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const name = rel.split(path.sep).join('/').replace(/\.js$/, '').replace(/\/$/, '');
+    found.push(name === '' ? 'index' : name.replace(/\/index$/, '') || 'index');
+  }
+  const computed =
+    /\brequire\s*\(\s*path\.(?:join|resolve)\([^)]*['"](?:[^'"]*\/)?email(?:\/[^'"]*)?['"]/g;
+  for (const match of source.matchAll(computed)) found.push(`computed:${match[0]}`);
+  return found;
+};
+
+const isolationFiles = () => {
+  const files = [
+    path.join(ISOLATION_SERVER_DIR, 'server.js'),
+    path.join(ISOLATION_SERVER_DIR, 'app.js'),
+  ];
+  for (const dir of ['routes', 'modules', 'strategies']) {
+    const full = path.join(ISOLATION_SERVER_DIR, dir);
+    for (const name of fs.readdirSync(full)) {
+      if (name.endsWith('.js')) files.push(path.join(full, name));
     }
-    const offenders = files.filter((file) =>
-      /require\([^)]*email\/(emailService|config|resendAdapter|results|templates)/.test(
-        fs.readFileSync(file, 'utf8')
+  }
+  return files;
+};
+
+const isolationOffenders = (files, read = (file) => fs.readFileSync(file, 'utf8')) =>
+  files.flatMap((file) => {
+    const allowed = ISOLATION_ALLOWED[file] ?? [];
+    return emailModulesLoadedBy(file, read(file))
+      .filter((name) => !allowed.includes(name))
+      .map((name) => `${path.relative(ISOLATION_SERVER_DIR, file)} -> ${name}`);
+  });
+
+describe('isolation (AC-12)', () => {
+  it('only the email verification router loads server/email, and only its two modules', () => {
+    const files = isolationFiles();
+    expect(files).toContain(path.join(ISOLATION_SERVER_DIR, 'app.js'));
+    expect(isolationOffenders(files)).toEqual([]);
+    const router = Object.keys(ISOLATION_ALLOWED)[0];
+    const loaded = emailModulesLoadedBy(router, fs.readFileSync(router, 'utf8'));
+    expect([...new Set(loaded)].sort()).toEqual(['emailService', 'templates/emailVerification']);
+  });
+});
+
+describe('isolation scan catches every form (WW-02B.2, AC-22)', () => {
+  const at = (...parts) => path.join(ISOLATION_SERVER_DIR, ...parts);
+  const offendersFor = (file, source) => isolationOffenders([file], () => source);
+
+  it.each([
+    ['server.js', at('server.js'), "require('./email');"],
+    ['server.js (emailService)', at('server.js'), "require('./email/emailService');"],
+    ['app.js', at('app.js'), "const e = require('./email/index.js');"],
+    ['another route, index form', at('routes', 'user.router.js'), "require('../email')"],
+    ['another route, trailing slash', at('routes', 'trip.router.js'), 'require("../email/")'],
+    ['another route, config', at('routes', 'trip.router.js'), "require('../email/config')"],
+    ['a module', at('modules', 'email-verification.js'), "require('../email/emailService')"],
+    ['a module, index form', at('modules', 'app-origin.js'), "require('../email')"],
+    ['a strategy', at('strategies', 'user.strategy.js'), "require('../email/results.js')"],
+    ['an import', at('routes', 'user.router.js'), "import x from '../email/emailService.js';"],
+    ['a dynamic import', at('modules', 'pool.js'), "await import('../email')"],
+    [
+      'a computed path',
+      at('modules', 'pool.js'),
+      "require(path.join(__dirname, '../email/emailService'))",
+    ],
+  ])('flags %s', (_label, file, source) => {
+    expect(offendersFor(file, source)).not.toEqual([]);
+  });
+
+  it.each([
+    ['config', "require('../email/config')"],
+    ['the index form', "require('../email')"],
+    ['another template', "require('../email/templates/testNotice')"],
+    ['the adapter', "require('../email/resendAdapter')"],
+  ])('flags the verification router loading %s', (_label, source) => {
+    expect(offendersFor(Object.keys(ISOLATION_ALLOWED)[0], source)).not.toEqual([]);
+  });
+
+  it('allows the verification router its two modules, and unrelated email modules', () => {
+    const router = Object.keys(ISOLATION_ALLOWED)[0];
+    expect(
+      offendersFor(
+        router,
+        "require('../email/emailService');\nrequire('../email/templates/emailVerification.js');"
       )
-    );
-    expect(offenders).toEqual([]);
+    ).toEqual([]);
+    // server/modules/email.js is not server/email.
+    expect(offendersFor(at('routes', 'user.router.js'), "require('../modules/email')")).toEqual([]);
   });
 });
 
@@ -2336,5 +2433,256 @@ describe('layout rendering (AG-6.7)', () => {
       expect(html).toContain(value);
     }
     expect(text).toContain('東京');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WW-02B.2 prerequisite 1 (REQ-1, AC-1): well-formed Unicode everywhere and
+// no control or explicit bidi characters in the subject.
+// ---------------------------------------------------------------------------
+describe('subject and body Unicode rules (WW-02B.2 REQ-1)', () => {
+  const expectInvalid = async (overrides) => {
+    const transport = respond(200);
+    const result = await sendEmail({ ...MESSAGE, ...overrides }, { transport, env: baseEnv() });
+    expect(result).toEqual(failureOf('invalid_message', false, false));
+    expect(transport).not.toHaveBeenCalled();
+  };
+
+  it.each([
+    ['subject', { subject: 'Hello \ud800 there' }],
+    ['subject (low surrogate)', { subject: 'Hello \udc00' }],
+    ['text', { text: 'Body \udfff end' }],
+    ['html', { html: '<p>\ud83d</p>' }],
+  ])('a lone surrogate in the %s is invalid_message with no transport call', async (_l, o) => {
+    await expectInvalid(o);
+  });
+
+  it.each([
+    ['NUL', '\u0000'],
+    ['TAB', '\t'],
+    ['CR', '\r'],
+    ['LF', '\n'],
+    ['ESC', '\u001b'],
+    ['U+001F', '\u001f'],
+    ['DEL', '\u007f'],
+    ['U+0080', '\u0080'],
+    ['NEL', '\u0085'],
+    ['CSI', '\u009b'],
+    ['U+009F', '\u009f'],
+    ['LRE', '‪'],
+    ['RLE', '‫'],
+    ['PDF', '‬'],
+    ['LRO', '‭'],
+    ['RLO', '‮'],
+    ['LRI', '⁦'],
+    ['RLI', '⁧'],
+    ['FSI', '⁨'],
+    ['PDI', '⁩'],
+  ])('a subject containing %s is invalid_message with no transport call', async (_l, ch) => {
+    await expectInvalid({ subject: `Trip ${ch}update` });
+  });
+
+  it.each([
+    ['Arabic', 'رحلتك إلى مراكش'],
+    ['Hebrew', 'הטיול שלך לירושלים'],
+    ['LRM and RLM', 'Trip ‎שלום‏ update'],
+    ['ALM', 'رحلة؜ 2026'],
+    ['combining marks', 'Zoë café यात्रा'],
+    ['a ZWJ emoji sequence', 'Family 👩‍👩‍👧 trip'],
+    ['ZWNJ', 'محمد‌رضا'],
+    ['CJK', '東京への旅行'],
+  ])('accepts a subject and bodies with %s', async (_label, value) => {
+    const transport = respond(200, { id: 'msg_unicode' });
+    const message = { ...MESSAGE, subject: value, text: value, html: `<p>${value}</p>` };
+    const result = await sendEmail(message, { transport, env: baseEnv() });
+    expect(result).toEqual({ ok: true, accepted: true, id: 'msg_unicode' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(transport.mock.calls[0][1].body).subject).toBe(value);
+  });
+
+  it('accepts text and html bodies with CR, LF and tab', async () => {
+    const transport = respond(200, { id: 'msg_breaks' });
+    const message = {
+      ...MESSAGE,
+      text: 'Line one\r\nLine two\nLine\tthree\rfour',
+      html: '<p>one</p>\r\n<p>\ttwo</p>\n',
+    };
+    const result = await sendEmail(message, { transport, env: baseEnv() });
+    expect(result.ok).toBe(true);
+    const body = JSON.parse(transport.mock.calls[0][1].body);
+    expect(body.text).toBe(message.text);
+    expect(body.html).toBe(message.html);
+  });
+
+  it('the source spells the subject rule with escapes, not literal controls', () => {
+    const source = fs.readFileSync(
+      path.join(ISOLATION_SERVER_DIR, 'email', 'emailService.js'),
+      'utf8'
+    );
+    expect(source).not.toMatch(/[‪-‮⁦-⁩]/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WW-02B.2 prerequisite 2 (REQ-2, AC-2): no empty dot-separated components.
+// ---------------------------------------------------------------------------
+describe('empty address components (WW-02B.2 REQ-2)', () => {
+  const BAD = [
+    'a..b@example.test',
+    '.a@example.test',
+    'a.@example.test',
+    'a@example..test',
+    'a@.example.test',
+  ];
+
+  it.each(BAD)('%s as the message to is invalid_message', async (to) => {
+    const transport = respond(200);
+    // Checked before the allowlist, in development and in production.
+    for (const NODE_ENV of ['development', 'production']) {
+      const result = await sendEmail({ ...MESSAGE, to }, { transport, env: baseEnv({ NODE_ENV }) });
+      expect(result).toEqual(failureOf('invalid_message', false, false));
+    }
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(BAD)('%s in EMAIL_FROM, bare, is invalid_config', async (addr) => {
+    const transport = respond(200);
+    const result = await sendEmail(MESSAGE, { transport, env: baseEnv({ EMAIL_FROM: addr }) });
+    expect(result).toEqual(failureOf('invalid_config', false, false));
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(BAD)('%s in EMAIL_FROM, Name <addr>, is invalid_config', async (addr) => {
+    const transport = respond(200);
+    const env = baseEnv({ EMAIL_FROM: `WanderWise <${addr}>` });
+    expect(await sendEmail(MESSAGE, { transport, env })).toEqual(
+      failureOf('invalid_config', false, false)
+    );
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(['"wander team"@example..test', '"wander team"@.example.test', '"x"@example.test.'])(
+    'a quoted local part with a bad domain (%s) is invalid_config',
+    async (from) => {
+      const transport = respond(200);
+      const env = baseEnv({ EMAIL_FROM: from });
+      expect(await sendEmail(MESSAGE, { transport, env })).toEqual(
+        failureOf('invalid_config', false, false)
+      );
+      expect(transport).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(BAD)('%s as EMAIL_REPLY_TO is invalid_config', async (addr) => {
+    const transport = respond(200);
+    const env = baseEnv({ EMAIL_REPLY_TO: addr });
+    expect(await sendEmail(MESSAGE, { transport, env })).toEqual(
+      failureOf('invalid_config', false, false)
+    );
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(BAD)('%s as an allowlist entry is invalid_config', async (addr) => {
+    expect(
+      readEmailConfig(baseEnv({ EMAIL_DEV_ALLOWED_RECIPIENTS: `${TO},${addr}` }))
+    ).toMatchObject({ ok: false, code: 'invalid_config' });
+    const transport = respond(200);
+    const env = baseEnv({ EMAIL_DEV_ALLOWED_RECIPIENTS: `${TO},${addr}` });
+    expect(await sendEmail(MESSAGE, { transport, env })).toEqual(
+      failureOf('invalid_config', false, false)
+    );
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each(BAD)('%s as EMAIL_SMOKE_TO is invalid_config and never sends', async (addr) => {
+    const env = baseEnv({ EMAIL_DEV_ALLOWED_RECIPIENTS: TO, EMAIL_SMOKE_TO: addr });
+    expect(smoke.preflight(env)).toEqual({ ok: false, code: 'invalid_config' });
+    const send = vi.fn();
+    const exitCode = await smoke.run({ argv: ['--send'], env, send, write: () => {} });
+    expect(exitCode).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('still accepts dotted, named and quoted addresses', async () => {
+    const transport = respond(200, { id: 'msg_dots' });
+    const env = baseEnv({
+      EMAIL_FROM: 'Name <a.b@sub.example.test>',
+      EMAIL_REPLY_TO: 'a.b@example.test',
+      EMAIL_DEV_ALLOWED_RECIPIENTS: 'a.b@example.test',
+    });
+    const result = await sendEmail({ ...MESSAGE, to: 'a.b@example.test' }, { transport, env });
+    expect(result).toEqual({ ok: true, accepted: true, id: 'msg_dots' });
+    const quoted = baseEnv({ EMAIL_FROM: '"wander team"@example.test' });
+    expect((await sendEmail(MESSAGE, { transport, env: quoted })).ok).toBe(true);
+    expect(readEmailConfig(baseEnv({ EMAIL_FROM: 'a.b@example.test' })).ok).toBe(true);
+  });
+
+  it('registration and profile email modules are unchanged by this rule', () => {
+    const { isValidEmail } = require('../modules/email.js');
+    // The shared app-level check keeps its own rules (C-4).
+    expect(typeof isValidEmail).toBe('function');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WW-02B.2 layout action (REQ-12, AC-15).
+// ---------------------------------------------------------------------------
+describe('layout action (WW-02B.2 REQ-12)', () => {
+  const PARTS = {
+    title: 'Title & <t>',
+    heading: 'Heading "h"',
+    paragraphs: ["First 'p' <b>bold</b>", 'Line one\nLine two\r\nLine three'],
+    footer: 'Footer <f> & more',
+  };
+  const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+  it('output without action is byte-for-byte the WW-02B.1 output', () => {
+    // Digests of the pre-WW-02B.2 layout.js output (base commit 9fdd627).
+    expect(digest(renderLayout(PARTS))).toBe(
+      '1bf6d491accd6f153554ed0aa1dbe4b171e78987a9a3b8e0b3f70b3f6e93f290'
+    );
+    expect(digest(testNotice.render({ displayName: 'Robin', message: 'Pack light.' }))).toBe(
+      'e473a3a753abefd10e6ab6ee857208018429e167d779234336f7a4a283288a95'
+    );
+    expect(digest(testNotice.render())).toBe(
+      '6b5c67577085245ad9309bfafa6076f8af30f949f0a5d545265733182fdbc94e'
+    );
+    expect(renderLayout({ ...PARTS, action: undefined })).toEqual(renderLayout(PARTS));
+  });
+
+  it('renders an http(s) action as an escaped link and on its own text line', () => {
+    const url = 'https://app.example.test/verify-email#token=a&b="c"<d>';
+    const { html, text } = renderLayout({ ...PARTS, action: { label: 'Go <now>', url } });
+    expect(html).toContain(
+      'href="https://app.example.test/verify-email#token=a&amp;b=&quot;c&quot;&lt;d&gt;"'
+    );
+    expect(html).toContain('>Go &lt;now&gt;</a>');
+    expect(html).not.toContain('"c"<d>');
+    expect(text.split('\n')).toContain(url);
+    expect(text).toContain('Go <now>:');
+    const plain = renderLayout({
+      ...PARTS,
+      action: { label: 'Open', url: 'http://localhost:5173/x' },
+    });
+    expect(plain.text.split('\n')).toContain('http://localhost:5173/x');
+  });
+
+  it.each([
+    ['javascript:', 'javascript:alert(1)'],
+    ['data:', 'data:text/html,hi'],
+    ['relative', '/verify-email'],
+    ['protocol-relative', '//evil.example.test/x'],
+    ['a space', 'https://app.example.test/a b'],
+    ['a newline', 'https://app.example.test/a\nb'],
+    ['non-ASCII', 'https://app.example.test/é'],
+    ['not a string', 42],
+  ])('refuses an action url with %s', (_label, url) => {
+    expect(() => renderLayout({ ...PARTS, action: { label: 'Go', url } })).toThrow(TypeError);
+  });
+
+  it('refuses an action without a label', () => {
+    expect(() =>
+      renderLayout({ ...PARTS, action: { label: '', url: 'https://app.example.test' } })
+    ).toThrow(TypeError);
   });
 });

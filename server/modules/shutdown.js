@@ -2,7 +2,8 @@
 // construction so the WW-02B.2 server/app.js extraction only moves
 // app building; this module stays with the process entry point.
 //
-// On SIGTERM/SIGINT: stop accepting new requests, reject requests
+// On SIGTERM/SIGINT: stop health v2 startup verification retries
+// (stopHealthChecks, when given), stop accepting new requests, reject requests
 // arriving on existing keep-alive connections, let in-flight
 // requests drain within a bounded deadline, force-close whatever
 // remains, close the PostgreSQL pool within its own deadline, then
@@ -58,6 +59,7 @@ function withDeadline(promise, timeoutMs) {
 function createShutdown({
   server,
   pool,
+  stopHealthChecks,
   state = shutdownState,
   drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS,
   poolCloseTimeoutMs = DEFAULT_POOL_CLOSE_TIMEOUT_MS,
@@ -73,6 +75,18 @@ function createShutdown({
     state.shuttingDown = true;
     log(`Received ${signal}; draining requests`);
     let forced = false;
+
+    // Health v2 startup verification: no retry may start once shutdown
+    // begins, and certainly none after pool.end(). Synchronous and called
+    // once (the guard above ignores repeated signals); a failure is
+    // logged generically and never delays or blocks the shutdown.
+    if (typeof stopHealthChecks === 'function') {
+      try {
+        stopHealthChecks();
+      } catch {
+        log('Health check stop failed');
+      }
+    }
 
     // Stop accepting new connections; the gate rejects new
     // requests on existing connections; in-flight requests drain.

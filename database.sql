@@ -2,6 +2,11 @@
 -- You must use double quotes in every query that user is in:
 -- ex. SELECT * FROM "user";
 -- Otherwise you will have errors!
+-- The id default uses this sequence (named after the table's original name,
+-- "users"), so it is declared first. Production owns it by "user".id
+-- (WP-02B, 2026-12-15); the ALTER SEQUENCE after the table records that.
+CREATE SEQUENCE IF NOT EXISTS users_user_id_seq;
+
 CREATE TABLE "user" (
     id integer DEFAULT nextval('users_user_id_seq'::regclass) PRIMARY KEY,
     username character varying(255) NOT NULL UNIQUE,
@@ -18,6 +23,9 @@ CREATE TABLE "user" (
     CONSTRAINT user_email_verified_requires_email
         CHECK (email_verified_at IS NULL OR email IS NOT NULL)
 );
+
+ALTER SEQUENCE users_user_id_seq OWNED BY "user".id;
+
 CREATE TABLE trips (
     trip_id SERIAL PRIMARY KEY,
     user_id integer REFERENCES "user"(id),
@@ -42,6 +50,17 @@ CREATE TABLE itinerary (
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE items (
+    item_id SERIAL PRIMARY KEY,
+    item_name character varying(255) NOT NULL,
+    category character varying(50) DEFAULT 'summer'::character varying,
+    user_id integer REFERENCES "user"(id) ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- packinglist_id's default uses this sequence, so it is declared first.
+-- Production owns it by packinglist.packinglist_id (WP-02B, 2026-12-15).
+CREATE SEQUENCE IF NOT EXISTS packinglist_item_id_seq;
+
 CREATE TABLE packinglist (
     packinglist_id integer DEFAULT nextval('packinglist_item_id_seq'::regclass) PRIMARY KEY,
     item_name character varying(255),
@@ -52,12 +71,7 @@ CREATE TABLE packinglist (
     trip_id integer REFERENCES trips(trip_id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
-CREATE TABLE items (
-    item_id SERIAL PRIMARY KEY,
-    item_name character varying(255) NOT NULL,
-    category character varying(50) DEFAULT 'summer'::character varying,
-    user_id integer REFERENCES "user"(id) ON DELETE CASCADE ON UPDATE CASCADE
-);
+ALTER SEQUENCE packinglist_item_id_seq OWNED BY packinglist.packinglist_id;
 
 CREATE TABLE collaborators (
   id SERIAL PRIMARY KEY,
@@ -102,6 +116,50 @@ VALUES
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- map_items as verified in production by the WP-02B read-only preflight
+-- (2026-12-15): columns, types (coordinates numeric(10,6)), nullability,
+-- defaults, primary key and sequence ownership. Not an identity column: id
+-- defaults to this sequence, so it is declared first; the sequence is owned
+-- by map_items.id, as in production. Its current value is environment-specific
+-- and is not part of the reference schema. The sequence options below come
+-- from the owner-recovered catalog metadata (2026-12-11); WP-02B did not
+-- re-read them.
+CREATE SEQUENCE map_items_id_seq
+    AS integer
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 2147483647
+    START WITH 1
+    CACHE 1
+    NO CYCLE;
+
+CREATE TABLE map_items (
+    id integer NOT NULL DEFAULT nextval('map_items_id_seq'::regclass),
+    title character varying(250) NOT NULL,
+    description character varying(250) NOT NULL,
+    longitude numeric(10,6) NOT NULL,
+    latitude numeric(10,6) NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT map_items_pkey PRIMARY KEY (id)
+);
+
+ALTER SEQUENCE map_items_id_seq OWNED BY map_items.id;
+
+-- testtable as verified in production by the WP-02B read-only preflight
+-- (2026-12-15): columns, types (coordinates numeric(10,6)), GENERATED ALWAYS
+-- identity and primary key. Used by upload.router.js and
+-- map.update.router.js. The identity sequence uses standard PostgreSQL
+-- integer identity defaults: production's sequence settings were not
+-- retrieved. The primary key creates testtable_pkey; no other index exists.
+CREATE TABLE testtable (
+    id integer GENERATED ALWAYS AS IDENTITY NOT NULL,
+    name text,
+    description text,
+    latitude numeric(10,6),
+    longitude numeric(10,6),
+    CONSTRAINT testtable_pkey PRIMARY KEY (id)
+);
+
 CREATE TABLE itinerary_map_items (
     itinerary_id INTEGER REFERENCES itinerary(itinerary_id) ON DELETE CASCADE,
     map_item_id INTEGER REFERENCES map_items(id) ON DELETE CASCADE,
@@ -142,3 +200,53 @@ CREATE TRIGGER user_email_change_clears_verification
   BEFORE UPDATE ON "user"
   FOR EACH ROW
   EXECUTE FUNCTION user_email_change_clears_verification();
+
+-- migrations/005_email_verification.sql
+CREATE TABLE email_verification_tokens (
+  user_id    integer      PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  token_hash bytea        NOT NULL
+    CONSTRAINT email_verification_tokens_hash_length CHECK (octet_length(token_hash) = 32),
+  email      varchar(254) NOT NULL,
+  created_at timestamptz  NOT NULL DEFAULT now(),
+  expires_at timestamptz  NOT NULL,
+  CONSTRAINT email_verification_tokens_expiry
+    CHECK (expires_at > created_at AND expires_at <= created_at + interval '30 minutes')
+);
+
+CREATE UNIQUE INDEX email_verification_tokens_token_hash_key
+  ON email_verification_tokens (token_hash);
+
+CREATE INDEX email_verification_tokens_expires_at_idx
+  ON email_verification_tokens (expires_at);
+
+CREATE TABLE email_verification_requests (
+  id           bigserial   PRIMARY KEY,
+  user_id      integer     NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  requested_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX email_verification_requests_user_id_requested_at_idx
+  ON email_verification_requests (user_id, requested_at);
+
+CREATE INDEX email_verification_requests_requested_at_idx
+  ON email_verification_requests (requested_at);
+
+CREATE OR REPLACE FUNCTION email_verification_tokens_clear_on_email_change()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  DELETE FROM email_verification_tokens WHERE user_id = NEW.id;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER user_email_change_clears_verification_tokens
+  AFTER UPDATE OF email ON "user"
+  FOR EACH ROW
+  WHEN (OLD.email IS DISTINCT FROM NEW.email)
+  EXECUTE FUNCTION email_verification_tokens_clear_on_email_change();
+
+REVOKE ALL ON TABLE email_verification_tokens FROM PUBLIC;
+REVOKE ALL ON TABLE email_verification_requests FROM PUBLIC;
+REVOKE ALL ON SEQUENCE email_verification_requests_id_seq FROM PUBLIC;

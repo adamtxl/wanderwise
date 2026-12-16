@@ -1,21 +1,28 @@
 # Transactional email (`server/email/`)
 
 A small backend service that sends one email through Resend's REST API using
-native `fetch`. It is infrastructure only: nothing in `server.js` or any route
-imports it yet. Later work (verification, recovery, notifications,
-invitations) will call it.
+native `fetch`. It has exactly one application caller:
+`server/routes/email-verification.router.js` (WW-02B.2, see
+[email-verification.md](email-verification.md)), which loads only
+`emailService.js` and `templates/emailVerification.js`. Nothing else in
+`server.js`, `server/app.js`, the routes, `server/modules` or
+`server/strategies` loads `server/email`; a test in
+`server/__tests__/email-service.test.mjs` enforces that, including the index
+form `require('../email')`. Later work (recovery, notifications, invitations)
+will add callers.
 
-| File                                   | Purpose                                                  |
-| -------------------------------------- | -------------------------------------------------------- |
-| `server/email/emailService.js`         | `sendEmail()`: options, guards, validation, logging      |
-| `server/email/config.js`               | Reads and validates the `EMAIL_*` / `RESEND_*` variables |
-| `server/email/resendAdapter.js`        | Resend request building and status mapping (Resend only) |
-| `server/email/results.js`              | Result codes and their `retryable` / `ambiguous` flags   |
-| `server/email/safeJson.js`             | ASCII-only JSON for log lines and smoke output           |
-| `server/email/templates/escape.js`     | `escapeHtml`, `toSingleLine`, `toWellFormed`, `truncate` |
-| `server/email/templates/layout.js`     | WanderWise HTML shell and matching plain text            |
-| `server/email/templates/testNotice.js` | Example template                                         |
-| `scripts/email-smoke.js`               | Manual opt-in check                                      |
+| File                                          | Purpose                                                  |
+| --------------------------------------------- | -------------------------------------------------------- |
+| `server/email/emailService.js`                | `sendEmail()`: options, guards, validation, logging      |
+| `server/email/config.js`                      | Reads and validates the `EMAIL_*` / `RESEND_*` variables |
+| `server/email/resendAdapter.js`               | Resend request building and status mapping (Resend only) |
+| `server/email/results.js`                     | Result codes and their `retryable` / `ambiguous` flags   |
+| `server/email/safeJson.js`                    | ASCII-only JSON for log lines and smoke output           |
+| `server/email/templates/escape.js`            | `escapeHtml`, `toSingleLine`, `toWellFormed`, `truncate` |
+| `server/email/templates/layout.js`            | WanderWise HTML shell and matching plain text            |
+| `server/email/templates/testNotice.js`        | Example template                                         |
+| `server/email/templates/emailVerification.js` | Verification email (WW-02B.2)                            |
+| `scripts/email-smoke.js`                      | Manual opt-in check                                      |
 
 ## 1. Interface
 
@@ -33,9 +40,16 @@ const result = await sendEmail(
   `EMAIL_DEV_ALLOWED_RECIPIENTS` entry and for `EMAIL_SMOKE_TO` (section 3,
   "Recipient syntax"). It is trimmed of surrounding spaces and lowercased.
   Anything else is `invalid_message`.
-- `subject`: non-empty, at most 998 characters, no CR or LF.
-- `text`: non-empty string. Always send a plain-text part.
-- `html`: optional string.
+- `subject`: non-empty, at most 998 characters, well-formed Unicode
+  (`String.prototype.isWellFormed`, so no lone surrogates), and no control or
+  explicit bidi character: no Cc character (C0, which includes CR, LF and
+  tab, DEL and C1) and none of U+202A to U+202E or U+2066 to U+2069.
+  International text, ordinary RTL text, the implicit marks LRM, RLM and ALM
+  (U+200E, U+200F, U+061C), combining marks, ZWJ, ZWNJ and emoji are
+  allowed. Anything else is `invalid_message`, before any transport call.
+- `text`: non-empty string, well-formed Unicode. Always send a plain-text
+  part. Line breaks (CR, LF) and tabs are allowed.
+- `html`: optional string, well-formed Unicode.
 - `idempotencyKey`: optional, 1 to 256 printable ASCII characters, with no
   space at the start or end. Sent unchanged as the `Idempotency-Key` header.
   A key with leading or trailing whitespace is `invalid_message`, never
@@ -225,7 +239,11 @@ others unchanged (DEL, C1 controls).
 
 **Bare address.** Passes `isValidEmail` (`server/modules/email.js`: at most
 254 characters, exactly one `@`, local part of 1 to 64 characters, a dotted
-domain, no whitespace) and contains none of `< > ( ) [ ] \ , ; : "`, no
+domain, no whitespace), has no empty dot-separated component in the local
+part or in the domain (no leading or trailing dot and no `..`, so
+`a..b@example.test`, `.a@example.test`, `a.@example.test`,
+`a@example..test` and `a@.example.test` are rejected; WW-02B.2) and
+contains none of `< > ( ) [ ] \ , ; : "`, no
 control character (C0, DEL, C1), no format character (bidi controls, zero
 width spaces and joiners, byte order mark, soft hyphen), no lone surrogate
 and no separator (no-break and other non-ASCII spaces, line and paragraph
@@ -253,7 +271,8 @@ conservative and does not implement the full RFC 5322 grammar.
 `EMAIL_FROM` must be exactly one mailbox, in one of two forms:
 
 - an address: a bare address, or one with a quoted local part such as
-  `"wander team"@example.com` (the domain follows the bare-address rules;
+  `"wander team"@example.com` (the domain follows the bare-address rules,
+  including no empty labels; the quoted local part is not split on dots;
   local part at most 64 characters, whole address at most 254);
 - `Display Name <address>`: a non-empty display name, optional spaces, then
   one address in angle brackets, with nothing after `>`. The name is one or
@@ -374,8 +393,14 @@ One pure module per template in `server/email/templates/`, exporting
   containing user data
 - always produce a plain-text part
 
-`testNotice.js` is the example. Verification, recovery, notification and
-invitation templates follow the same pattern.
+`testNotice.js` is the example. `emailVerification.js` (WW-02B.2) follows the
+same pattern. Recovery, notification and invitation templates will too.
+
+`renderLayout` takes an optional `action: { label, url }`. The URL must be an
+absolute `http:` or `https:` URL of printable ASCII (anything else throws a
+`TypeError`). It is attribute-escaped in the HTML link and printed on its own
+line in the text part. Without `action` the output is byte-for-byte what it
+was before WW-02B.2 (a test pins it).
 
 ## 7. Owner prerequisites
 
@@ -519,7 +544,17 @@ the deferred technical debt (section 11).
 
 ## 11. Deferred work
 
-### Mandatory WW-02B.2 prerequisites
+### WW-02B.2 prerequisites (resolved)
+
+**Status: both resolved in WW-02B.2**, before the email service was
+connected to its first route. Prerequisite 1 is enforced in `validateMessage`
+(`server/email/emailService.js`, section 1 `subject` / `text` / `html`
+rules); prerequisite 2 in the bare-address check (`server/email/config.js`,
+section 3 "Bare address"), which every recipient, `EMAIL_FROM` form,
+`EMAIL_REPLY_TO`, allowlist entry and `EMAIL_SMOKE_TO` goes through.
+`server/modules/email.js` and `src/utils/email.js` are unchanged, so
+registration and profile rules are unchanged. Regression tests are in
+`server/__tests__/email-service.test.mjs`. The original requirements follow.
 
 Both defects were confirmed by the final Codex review as non-blocking for
 the controlled AC-14 test. Both **must** be fixed before the email service

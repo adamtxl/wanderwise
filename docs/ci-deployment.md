@@ -79,8 +79,8 @@ same build argument and `FLY_API_TOKEN` secret.
   15 second grace period for machine and database cold start.
 - Integration note: the endpoint is isolated in
   `server/modules/health.js` behind a single `mountHealthRoute`
-  call. The WW-02B.2 `server/app.js` extraction should move that
-  one call into `app.js`, keeping it before session and passport
+  call, made in `createApp` (`server/app.js`, WW-02B.2) right
+  after the shutdown gate and before cors, session and passport
   middleware; the mount-order regression test accepts either file.
 - A 503 means the machine is up but the database did not answer in
   time. Check Neon status and the app logs for the generic
@@ -163,8 +163,8 @@ same build argument and `FLY_API_TOKEN` secret.
   means graceful completion; 1 means a deadline forced
   completion. Process lifecycle lives in
   `server/modules/shutdown.js`, separate from app construction;
-  the WW-02B.2 `server/app.js` extraction keeps the gate as its
-  first middleware and handler registration in the entry point.
+  `createApp` (`server/app.js`, WW-02B.2) mounts the gate as its
+  first middleware, and `server/server.js` registers the handlers.
 - Pool bounds (`server/modules/pool-config.js`), tunable by
   environment: `PGPOOL_MAX` (default 10, max 100, sized for one
   Fly machine against Neon), `PGPOOL_IDLE_TIMEOUT_MS` (default
