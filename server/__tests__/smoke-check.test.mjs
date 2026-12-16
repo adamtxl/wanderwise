@@ -3,7 +3,9 @@
   .github/scripts/smoke-check.sh against throwaway HTTP servers on
   ephemeral 127.0.0.1 ports. No external network is touched.
 */
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import http from 'node:http';
 import process from 'node:process';
 import net from 'node:net';
@@ -236,5 +238,130 @@ describe('F5 capability marker parsing', () => {
     const result = await runContract(url, contract);
     expect(result.code).toBe(expected);
     if (expected !== 0) expect(server.sawToken).toBe(false);
+  });
+});
+
+describe('F39 readiness credential handling', () => {
+  const TOKEN = 'f39-synthetic-credential-7d1c4b2a9e';
+  // Wrappers that record each call's arguments and environment, then run the
+  // real tool, so the script still talks to the test server.
+  function recordingPath() {
+    const dir = mkdtempSync(path.join(tmpdir(), 'f39-bin-'));
+    const log = path.join(dir, 'calls.log');
+    for (const tool of ['curl', 'python3', 'openssl']) {
+      // python3 may be a version-manager shim that searches PATH again, so
+      // record the interpreter itself.
+      const real = (tool === 'python3'
+        ? execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' })
+        : execFileSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' })
+      ).trim();
+      writeFileSync(
+        path.join(dir, tool),
+        `#!/bin/bash\n{ echo "ARGV ${tool} $*"; env | sed 's/^/ENV ${tool} /'; } >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`
+      );
+      chmodSync(path.join(dir, tool), 0o755);
+    }
+    return { dir, log: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
+  }
+  function run(url, contract, token, bin) {
+    return new Promise((resolve) => {
+      execFile('bash', [script, url, '1', '0'],
+        {
+          timeout: 30000,
+          env: { ...process.env, PATH: `${bin.dir}:${process.env.PATH}`, EXPECTED_CONTRACT: contract, READINESS_TOKEN: token },
+        },
+        (error, stdout, stderr) => resolve({ code: error ? error.code : 0, out: `${stdout}${stderr}` }));
+    });
+  }
+  function v2Server(seen) {
+    return startServer((req, res) => {
+      res.writeHead(200, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+      if (req.url === '/healthz') {
+        seen.healthzToken ||= Boolean(req.headers['x-readiness-token']);
+        return res.end('{"status":"ok"}');
+      }
+      seen.token = req.headers['x-readiness-token'];
+      seen.nonce = req.headers['x-readiness-nonce'];
+      seen.rawHeaderNames = req.rawHeaders.filter((_, i) => i % 2 === 0).map((h) => h.toLowerCase());
+      res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: seen.nonce, checked_at: new Date().toISOString() }));
+    });
+  }
+
+  it('v2 delivers the token and nonce to /readyz; the token is in no argument, child environment or output', async () => {
+    const seen = {};
+    const url = await v2Server(seen);
+    const bin = recordingPath();
+    const result = await run(url, 'v2', TOKEN, bin);
+    expect(result.code).toBe(0);
+    expect(seen.token).toBe(TOKEN);
+    expect(seen.healthzToken).toBe(false);
+    expect(seen.nonce).toMatch(/^[0-9a-f]{48}$/);
+    expect(seen.rawHeaderNames.filter((h) => h === 'x-readiness-token')).toHaveLength(1);
+    const calls = bin.log();
+    expect(calls).toMatch(/^ARGV curl .*-H @- /m);
+    expect(calls).toMatch(/^ENV python3 /m); // the recorder saw the children
+    expect(calls).not.toContain(TOKEN);
+    expect(calls).not.toMatch(/^ENV \S+ READINESS_TOKEN=/m);
+    expect(result.out).not.toContain(TOKEN);
+  });
+
+  it('a fresh nonce per attempt, and a replay answer (409) is not accepted', async () => {
+    const nonces = [];
+    const url = await startServer((req, res) => {
+      res.writeHead(req.url === '/healthz' ? 200 : 409, { 'X-Health-Contract': '2', 'Content-Type': 'application/json' });
+      if (req.url === '/healthz') return res.end('{"status":"ok"}');
+      nonces.push(req.headers['x-readiness-nonce']);
+      res.end('{"status":"replayed"}');
+    });
+    const result = await new Promise((resolve) => {
+      execFile('bash', [script, url, '3', '0'],
+        { timeout: 30000, env: { ...process.env, EXPECTED_CONTRACT: 'v2', READINESS_TOKEN: TOKEN } },
+        (error) => resolve({ code: error ? error.code : 0 }));
+    });
+    expect(result.code).toBe(1);
+    expect(nonces).toHaveLength(3);
+    expect(new Set(nonces).size).toBe(3);
+  });
+
+  it.each([
+    ['a line feed', `${TOKEN}\nX-Injected: 1`],
+    ['a carriage return', `${TOKEN}\rX-Injected: 1`],
+  ])('refuses a token containing %s before any request', async (_n, token) => {
+    let requests = 0;
+    const url = await startServer((req, res) => {
+      requests += 1;
+      res.writeHead(200, { 'X-Health-Contract': '2' });
+      res.end('{"status":"ok"}');
+    });
+    const bin = recordingPath();
+    const result = await run(url, 'v2', token, bin);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('READINESS_TOKEN must be a single line');
+    expect(result.out).not.toContain(TOKEN);
+    expect(requests).toBe(0);
+    expect(bin.log()).toBe('');
+  });
+
+  it('legacy never sends the token and no child inherits it', async () => {
+    let sawToken = false;
+    const url = await startServer((req, res) => {
+      if (req.headers['x-readiness-token']) sawToken = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"status":"ok"}');
+    });
+    const bin = recordingPath();
+    const result = await run(url, 'legacy', TOKEN, bin);
+    expect(result.code).toBe(0);
+    expect(sawToken).toBe(false);
+    expect(bin.log()).not.toContain(TOKEN);
+  });
+
+  it('keeps the 10 s timeout and no redirect following on the /readyz request', () => {
+    const src = readFileSync(script, 'utf8');
+    const call = src.slice(src.indexOf("printf 'X-Readiness-Token: %s\\n'"), src.indexOf('"$base/readyz"'));
+    expect(call).toContain('--max-time 10');
+    expect(call).toContain('-H @-');
+    expect(call).not.toMatch(/--location|-L\b/);
+    expect(src).not.toMatch(/-H "X-Readiness-Token: \$/);
   });
 });

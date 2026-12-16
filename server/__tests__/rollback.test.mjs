@@ -361,3 +361,44 @@ describe('F4 prerequisites before flyctl', () => {
     expect(result.code).toBe(0);
   });
 });
+
+describe('F39 readiness credential is not inherited by flyctl', () => {
+  const TOKEN = 'f39-rollback-synthetic-credential-5e8a';
+  it.each(['v2', 'legacy'])('%s rollback: flyctl never sees the token; only a v2 smoke check sends it', async (contract) => {
+    const seen = { readyzTokens: [] };
+    const server = http.createServer((req, res) => {
+      const marker = contract === 'v2' ? { 'X-Health-Contract': '2' } : {};
+      res.writeHead(200, { ...marker, 'Content-Type': 'application/json' });
+      if (req.url === '/healthz') return res.end('{"status":"ok"}');
+      seen.readyzTokens.push(req.headers['x-readiness-token']);
+      res.end(JSON.stringify({ status: 'ok', contract: 2, nonce: req.headers['x-readiness-nonce'], checked_at: new Date().toISOString() }));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const dir = mkdtempSync(join(tmpdir(), 'f39-rb-'));
+    const log = join(dir, 'flyctl.log');
+    const fly = join(dir, 'flyctl');
+    writeFileSync(fly, `#!/usr/bin/env bash\n{ echo "ARGV $*"; env | sed 's/^/ENV /'; } >> ${log}\nexit 0\n`);
+    chmodSync(fly, 0o755);
+    try {
+      const result = await runRollback(
+        {
+          FLYCTL: fly,
+          LOCK_FILE: join(dir, 'lock'),
+          HEALTH_URL: `http://127.0.0.1:${server.address().port}`,
+          SMOKE_ATTEMPTS: '1',
+          EXPECTED_CONTRACT: contract,
+          READINESS_TOKEN: TOKEN,
+        },
+        ['registry.fly.io/wanderwise-at:git-good']
+      );
+      expect(result.code).toBe(0);
+      const logged = readFileSync(log, 'utf8');
+      expect(logged).toContain('ARGV deploy');
+      expect(logged).not.toContain(TOKEN);
+      expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
+      expect(seen.readyzTokens).toEqual(contract === 'v2' ? [TOKEN] : []);
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
+  });
+});
