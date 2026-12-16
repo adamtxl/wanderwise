@@ -701,7 +701,10 @@ disposable database and the owner's own inbox.
 review accepted the implementation for PR preparation with
 `EMAIL_VERIFICATION_ENABLED` disabled and asked for these amendments to be
 prepared for approval. They change the specification so it matches the
-implementation as reviewed; they do not change code. The original task
+implementation as reviewed. D1, D2.1 to D2.3, D3 and D5 change no code. D2.4
+describes the health v2 integration (route order and the shutdown stop
+wiring), and D4 the `database.sql` baseline correction from WP-02B; both are
+in WW-02B.2 commits, and neither changes any database. The original task
 definition and earlier reports are unchanged.
 
 **D1. AC-20 is mandatory before activation.** AC-20 (section 13) no longer
