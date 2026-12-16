@@ -389,10 +389,18 @@ ids, states and classifications only: never the value, any other variable,
 digests or credentials):
 
 - `runtime` (before and after a deploy): for each started machine,
-  `fly ssh console --machine <id> -C "node -p process.env.EMAIL_VERIFICATION_ENABLED"`,
-  classified in the shell as `unset`, `set-not-true` or `true`. A stopped
-  machine is judged from its machine config, and only when no secret of
-  that name exists; otherwise it is unknown. Wake machines first
+  `fly ssh console --machine <id> -C 'node -e "<fixed classifier>" <nonce>'`.
+  The classifier runs on the machine, reads only that one variable and
+  prints exactly one line, `WWFLAG:<nonce>:unset`, `...:set-not-true` or
+  `...:true`, with a fresh random nonce per call; the value itself never
+  leaves the machine. Any other output (an old-format value, an error
+  message, another nonce, extra text, more than one line, a failed ssh) is
+  unknown, never disabled. Only `started` and `stopped` machines are
+  judged; any other state (`suspended`, `replacing`, `created`, ...) is
+  unknown. A machine whose config is missing or malformed (no `config`, no
+  `config.env` object, or a non-string flag value such as a Boolean) is
+  unknown. A stopped machine is judged from its config only when no secret
+  of that name exists; otherwise it is unknown. Wake machines first
   (`curl -s https://wanderwise-at.fly.dev/healthz`).
 - `probe` (after the WW-02B.2 deploy): for each machine, a credential-free
   `GET /api/user/email-verification/request` routed to that machine with the

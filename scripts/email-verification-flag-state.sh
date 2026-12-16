@@ -4,8 +4,12 @@
 #
 #   bash scripts/email-verification-flag-state.sh runtime
 #       Before and after a deploy. Per machine: a started machine is asked
-#       directly (fly ssh, `node -p` of that one variable); a stopped machine
-#       is judged from its machine config and the app's secret names.
+#       directly (fly ssh runs a fixed node one-liner that classifies that one
+#       variable remotely and prints only WWFLAG:<nonce>:<class>); a stopped
+#       machine is judged from its machine config and the app's secret names.
+#       Only the states started and stopped are supported; any other state,
+#       a missing or malformed config, a non-string value, or any output
+#       other than exactly the expected line is UNKNOWN.
 #   bash scripts/email-verification-flag-state.sh probe [--base URL]
 #       After the WW-02B.2 deploy. Asks each machine's running server, through
 #       the Fly proxy, with no credentials: GET on the verification path is
@@ -57,15 +61,23 @@ MACHINES="$(jq -rs --arg f "$FLAG" '
   | .[]
   | if type != "object" or (.id | type) != "string" or (.state | type) != "string"
       or ((.id | test("^[A-Za-z0-9]{6,40}$")) | not) then error("bad machine entry") else . end
-  | ((.config // {}) | if type == "object" then (.env // {}) else error("bad config") end) as $env
-  | if ($env | type) != "object" then error("bad env") else . end
-  | [.id, .state,
-     (if ($env | has($f)) then (if $env[$f] == "true" then "true" else "set-not-true" end) else "unset" end)]
+  | (if (.config | type) != "object" then "invalid"
+     elif (.config.env | type) != "object" then "invalid"
+     elif (.config.env | has($f) | not) then "unset"
+     elif (.config.env[$f] | type) != "string" then "invalid"
+     elif .config.env[$f] == "true" then "true"
+     else "set-not-true" end) as $cfg
+  | [.id, .state, $cfg]
   | @tsv' "$PRIVATE/machines.json" 2>/dev/null)" || unknown "machine list could not be interpreted"
 [ -n "$MACHINES" ] || unknown "no machines listed"
 
 enabled=0
 undetermined=0
+# Runs on the machine: classifies the one variable and prints exactly
+# WWFLAG:<nonce>:unset|true|set-not-true. No double quotes, dollar signs,
+# backslashes or backquotes, so it survives being passed as one argument.
+REMOTE_JS="const v=process.env.$FLAG;process.stdout.write('WWFLAG:'+process.argv[1]+':'+(v===undefined?'unset':v==='true'?'true':'set-not-true')+String.fromCharCode(10))"
+case "$REMOTE_JS" in *'"'* | *'$'* | *'\'* | *'`'*) echo "flag-state: internal: unsafe remote command" >&2; exit 2 ;; esac
 report() { printf '  %-16s %-9s %s\n' "$1" "$2" "$3"; }
 
 if [ "$MODE" = runtime ]; then
@@ -81,23 +93,30 @@ if [ "$MODE" = runtime ]; then
   case "$SECRET" in absent | present) ;; *) unknown "secret list could not be interpreted" ;; esac
   echo "Effective $FLAG per machine (secret named $FLAG: $SECRET):"
   while IFS="$(printf '\t')" read -r id state config_flag; do
-    if [ "$state" = started ]; then
-      # The machine's own environment, for this one variable only. The value
-      # stays in this shell; only its class is printed.
-      if raw="$("$FLY" ssh console -a "$APP" --machine "$id" --quiet \
-        -C "node -p process.env.$FLAG" </dev/null 2>/dev/null)"; then
-        raw="${raw%$'\r'}"
-        case "$raw" in
-          *$'\n'* | "") class="unknown" ;;
-          undefined) class="unset" ;;
-          true) class="true" ;;
-          *) class="set-not-true" ;;
+    if [ "$config_flag" = invalid ]; then
+      class="unknown"; source_note="machine config missing or malformed"
+    elif [ "$state" = started ]; then
+      # The classification is made on the machine by a fixed node one-liner
+      # and bound to a fresh nonce; the value itself never leaves it. Only
+      # one exact line is accepted: any other output is unknown, never
+      # disabled.
+      nonce="$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+      [[ "$nonce" =~ ^[0-9a-f]{24}$ ]] || unknown "could not generate a nonce"
+      class="unknown"
+      if out="$("$FLY" ssh console -a "$APP" --machine "$id" --quiet \
+        -C "node -e \"$REMOTE_JS\" $nonce" </dev/null 2>/dev/null)"; then
+        out="${out%$'\n'}"
+        out="${out%$'\r'}"
+        case "$out" in
+          "WWFLAG:$nonce:unset") class="unset" ;;
+          "WWFLAG:$nonce:true") class="true" ;;
+          "WWFLAG:$nonce:set-not-true") class="set-not-true" ;;
         esac
-      else
-        class="unknown"
       fi
-      raw=""
+      out=""
       source_note="runtime"
+    elif [ "$state" != stopped ]; then
+      class="unknown"; source_note="unsupported machine state"
     elif [ "$config_flag" != unset ] && [ "$SECRET" = absent ]; then
       class="$config_flag"; source_note="machine config"
     elif [ "$config_flag" = unset ] && [ "$SECRET" = absent ]; then
@@ -105,9 +124,11 @@ if [ "$MODE" = runtime ]; then
     else
       class="unknown"; source_note="stopped; a secret or config value needs a runtime check"
     fi
+    # Only these three classes count as evidence; anything else blocks.
     case "$class" in
+      unset | set-not-true) ;;
       true) enabled=1 ;;
-      unknown) undetermined=1 ;;
+      *) class="unknown"; undetermined=1 ;;
     esac
     report "$id" "$state" "$class ($source_note)"
   done <<<"$MACHINES"

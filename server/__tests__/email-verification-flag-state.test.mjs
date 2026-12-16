@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { SERVICE_CLIS, assertNoServiceCli, hermeticPath } from './helpers/hermetic-exec.mjs';
+
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = path.join(REPO, 'scripts', 'email-verification-flag-state.sh');
 const ODD_VALUE = 'nonstandard-F42-value';
@@ -23,7 +25,12 @@ const OTHER_ENV = 'OTHER_SECRET_F42';
 const machine = (id, state, env) => ({ id, state, config: { env: env || { TZ: 'America/Chicago', OTHER: OTHER_ENV } } });
 
 // scenario: { machines: string (raw JSON) | {fail}, secrets: same,
-//             ssh: { <id>: { out, code } } }
+//             ssh: { <id>: { out, code } | { remote: string | null } } }
+// { remote } runs the exact -C command the script sends, under sh -c, with
+// this test's node first on PATH and the flag set to that value (null:
+// unset), as the machine would. { out, code } replays arbitrary output.
+const NODE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-flag-node-'));
+fs.symlinkSync(process.execPath, path.join(NODE_DIR, 'node'));
 function fakeFly(scenario) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-flag-fly-'));
   const write = (f, v, mode = 0o644) => fs.writeFileSync(path.join(dir, f), v, { mode });
@@ -31,8 +38,13 @@ function fakeFly(scenario) {
   if (scenario.machines !== undefined) write('machines.json', asText(scenario.machines));
   if (scenario.secrets !== undefined) write('secrets.json', asText(scenario.secrets));
   for (const [id, r] of Object.entries(scenario.ssh || {})) {
-    write(`ssh-${id}.out`, r.out);
-    write(`ssh-${id}.code`, String(r.code ?? 0));
+    if ('remote' in r) {
+      write(`ssh-${id}.remote`, r.remote === null ? '' : r.remote);
+      write(`ssh-${id}.mode`, r.remote === null ? 'unset' : 'set');
+    } else {
+      write(`ssh-${id}.out`, r.out);
+      write(`ssh-${id}.code`, String(r.code ?? 0));
+    }
   }
   write(
     'flyctl',
@@ -44,24 +56,36 @@ function fakeFly(scenario) {
       '  "machines list") [ -f "$D/machines.json" ] || exit 1; cat "$D/machines.json"; exit 0 ;;',
       '  "secrets list") [ -f "$D/secrets.json" ] || exit 1; cat "$D/secrets.json"; exit 0 ;;',
       '  "ssh console")',
-      '    id=""; prev=""; for a in "$@"; do [ "$prev" = "--machine" ] && id="$a"; prev="$a"; done',
+      '    id=""; cmd=""; prev=""; for a in "$@"; do [ "$prev" = "--machine" ] && id="$a"; [ "$prev" = "-C" ] && cmd="$a"; prev="$a"; done',
+      '    printf "%s\\n" "$cmd" >> "$D/remote-commands.log"',
+      '    if [ -f "$D/ssh-$id.mode" ]; then',
+      `      P=${JSON.stringify(NODE_DIR)}:/usr/bin:/bin`,
+      '      if [ "$(cat "$D/ssh-$id.mode")" = unset ]; then env -i PATH="$P" sh -c "$cmd"; exit $?; fi',
+      '      env -i PATH="$P" EMAIL_VERIFICATION_ENABLED="$(cat "$D/ssh-$id.remote")" sh -c "$cmd"; exit $?',
+      '    fi',
       '    [ -f "$D/ssh-$id.out" ] || exit 1',
-      '    printf "%s" "$(cat "$D/ssh-$id.out")"; echo; exit "$(cat "$D/ssh-$id.code")" ;;',
+      // {NONCE} in a replayed line stands for the nonce the script sent.
+      '    out="$(cat "$D/ssh-$id.out")"; n="${cmd##* }"; out="${out//\\{NONCE\\}/$n}"',
+      '    printf "%s" "$out"; echo; exit "$(cat "$D/ssh-$id.code")" ;;',
       'esac',
       'exit 9',
     ].join('\n'),
     0o755
   );
-  return { dir, argv: () => (fs.existsSync(path.join(dir, 'argv.log')) ? fs.readFileSync(path.join(dir, 'argv.log'), 'utf8') : '') };
+  const read = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : '');
+  return { dir, argv: () => read('argv.log'), remoteCommands: () => read('remote-commands.log') };
 }
 
-// Hermetic PATH: the fake, then only the system directories (bash, jq, curl,
-// mktemp). A real flyctl or fly must never be reachable from these tests.
-const SYSTEM_PATH = '/usr/bin:/bin';
+// Executable allowlist: the fake flyctl, then symlinks to exactly the tools
+// the script uses. Built at load time; it throws (failing the whole file
+// before any test runs) if a real service CLI would be reachable.
+const BIN = hermeticPath({
+  tools: ['bash', 'sh', 'env', 'jq', 'curl', 'mktemp', 'rm', 'od', 'tr', 'awk', 'tail', 'cat'],
+});
 function run(args, fly) {
   return new Promise((resolve) => {
-    const child = spawn('bash', [SCRIPT, ...args], {
-      env: { PATH: `${fly.dir}:${SYSTEM_PATH}`, HOME: fly.dir, TMPDIR: fly.dir },
+    const child = spawn(path.join(BIN.binDir, 'bash'), [SCRIPT, ...args], {
+      env: { PATH: BIN.withFakes([{ dir: fly.dir, names: ['flyctl'] }]), HOME: fly.dir, TMPDIR: fly.dir },
     });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
@@ -71,12 +95,23 @@ function run(args, fly) {
 }
 
 describe('test isolation', () => {
-  it('no real flyctl or fly is reachable, and the fake is the one found', () => {
-    for (const dir of SYSTEM_PATH.split(':')) {
-      for (const name of ['flyctl', 'fly']) expect(fs.existsSync(path.join(dir, name)), `${dir}/${name}`).toBe(false);
-    }
+  it('no real service CLI is reachable, and the fake is the one found', () => {
+    for (const name of SERVICE_CLIS) expect(fs.existsSync(path.join(BIN.binDir, name)), name).toBe(false);
     const fly = fakeFly({});
     expect(fs.statSync(path.join(fly.dir, 'flyctl')).mode & 0o111).not.toBe(0);
+    expect(() => BIN.withFakes([{ dir: fly.dir, names: ['flyctl'] }])).not.toThrow();
+  });
+
+  it('a fake without its executable bit is refused before anything runs', () => {
+    const fly = fakeFly({});
+    fs.chmodSync(path.join(fly.dir, 'flyctl'), 0o644);
+    expect(() => BIN.withFakes([{ dir: fly.dir, names: ['flyctl'] }])).toThrow(/not executable/);
+  });
+
+  it('a PATH that reaches a real-looking service CLI is refused', () => {
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-flag-elsewhere-'));
+    fs.writeFileSync(path.join(elsewhere, 'flyctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    expect(() => assertNoServiceCli(`${BIN.binDir}:${elsewhere}`)).toThrow(/real flyctl is reachable/);
   });
 });
 
@@ -85,22 +120,28 @@ describe('runtime mode', () => {
   const WITH_SECRET = [...NO_SECRET, { name: 'EMAIL_VERIFICATION_ENABLED', digest: 'def' }];
 
   it.each([
-    ['unset at runtime', 'undefined', 0, 'unset (runtime)'],
+    ['unset at runtime', null, 0, 'unset (runtime)'],
     ['"false" at runtime', 'false', 0, 'set-not-true (runtime)'],
+    ['empty at runtime', '', 0, 'set-not-true (runtime)'],
+    ['"TRUE" at runtime', 'TRUE', 0, 'set-not-true (runtime)'],
     ['a nonstandard value at runtime', ODD_VALUE, 0, 'set-not-true (runtime)'],
     ['"true" at runtime', 'true', 1, 'true (runtime)'],
   ])('a started machine with the flag %s', async (_n, value, code, line) => {
     const fly = fakeFly({
       machines: [machine('m0000001', 'started')],
       secrets: WITH_SECRET,
-      ssh: { m0000001: { out: value } },
+      ssh: { m0000001: { remote: value } },
     });
     const r = await run(['runtime'], fly);
     expect(r.code).toBe(code);
     expect(r.out).toContain(line);
     expect(r.out).toContain(code === 0 ? 'RESULT: DISABLED' : 'RESULT: ENABLED');
-    // Only that one variable is asked for, on that machine; nothing else shown.
-    expect(fly.argv()).toContain('ssh console -a wanderwise-at --machine m0000001 --quiet -C node -p process.env.EMAIL_VERIFICATION_ENABLED');
+    // Only that one variable is read, on that machine, classified remotely
+    // with a fresh nonce; nothing else is shown.
+    expect(fly.argv()).toContain('ssh console -a wanderwise-at --machine m0000001 --quiet -C node -e ');
+    const cmd = fly.remoteCommands().trim();
+    expect(cmd).toMatch(/^node -e "const v=process\.env\.EMAIL_VERIFICATION_ENABLED;[^"$`\\]*" [0-9a-f]{24}$/);
+    expect(cmd.match(/process\.env\.[A-Z_]+/g)).toEqual(['process.env.EMAIL_VERIFICATION_ENABLED']);
     expect(r.out).not.toContain(ODD_VALUE);
     expect(r.out).not.toContain(OTHER_ENV);
     expect(r.out).not.toMatch(/digest|abc|def/);
@@ -110,6 +151,14 @@ describe('runtime mode', () => {
     ['ssh fails (stopped meanwhile, no access, no network)', { out: '', code: 1 }],
     ['ssh prints nothing', { out: '', code: 0 }],
     ['ssh prints two lines', { out: 'undefined\nextra', code: 0 }],
+    // F42 R3: unexpected single-line output is never DISABLED.
+    ['ssh prints an unexpected single line (old node -p form)', { out: 'undefined', code: 0 }],
+    ['ssh prints an unexpected single line ("false")', { out: 'false', code: 0 }],
+    ['ssh prints an unexpected single line (an error)', { out: 'Error: connection reset', code: 0 }],
+    ['ssh prints a well-formed line with another nonce', { out: 'WWFLAG:000000000000000000000000:unset', code: 0 }],
+    ['ssh prints a well-formed line with an unknown class', { out: 'WWFLAG:{NONCE}:disabled', code: 0 }],
+    ['ssh prints the expected line plus extra text', { out: 'WWFLAG:{NONCE}:unset trailing', code: 0 }],
+    ['ssh prints the expected line but exits nonzero', { out: 'WWFLAG:{NONCE}:unset', code: 1 }],
   ])('UNKNOWN when %s', async (_n, ssh) => {
     const fly = fakeFly({ machines: [machine('m0000001', 'started')], secrets: NO_SECRET, ssh: { m0000001: ssh } });
     const r = await run(['runtime'], fly);
@@ -159,11 +208,54 @@ describe('runtime mode', () => {
     expect(r.out).not.toContain(OTHER_ENV);
   });
 
+  // F42 R3: missing or malformed configuration, and states other than
+  // started and stopped, are never judged DISABLED.
+  it.each([
+    ['a stopped machine with no config', { id: 'm0000001', state: 'stopped' }],
+    ['a stopped machine with config null', { id: 'm0000001', state: 'stopped', config: null }],
+    ['a stopped machine with config but no env', { id: 'm0000001', state: 'stopped', config: {} }],
+    ['a stopped machine whose env is not an object', { id: 'm0000001', state: 'stopped', config: { env: ['TZ'] } }],
+    ['a stopped machine whose flag is the Boolean false', machine('m0000001', 'stopped', { EMAIL_VERIFICATION_ENABLED: false })],
+    ['a stopped machine whose flag is the Boolean true', machine('m0000001', 'stopped', { EMAIL_VERIFICATION_ENABLED: true })],
+    ['a stopped machine whose flag is a number', machine('m0000001', 'stopped', { EMAIL_VERIFICATION_ENABLED: 0 })],
+    ['a stopped machine whose flag is null', machine('m0000001', 'stopped', { EMAIL_VERIFICATION_ENABLED: null })],
+    ['a started machine with no config', { id: 'm0000001', state: 'started' }],
+    ['a started machine whose flag is the Boolean false', machine('m0000001', 'started', { EMAIL_VERIFICATION_ENABLED: false })],
+    ['a suspended machine', machine('m0000001', 'suspended')],
+    ['a machine being replaced', machine('m0000001', 'replacing')],
+    ['a created (never started) machine', machine('m0000001', 'created')],
+    ['a machine with an empty state', machine('m0000001', '')],
+  ])('UNKNOWN (exit 3) for %s, never DISABLED', async (_n, m) => {
+    const fly = fakeFly({
+      machines: [m],
+      secrets: NO_SECRET,
+      ssh: { m0000001: { remote: null } },
+    });
+    const r = await run(['runtime'], fly);
+    expect(r.code).toBe(3);
+    expect(r.out).toContain('RESULT: UNKNOWN');
+    expect(r.out).not.toContain('RESULT: DISABLED');
+    // A malformed config is not looked past by asking the machine instead.
+    expect(fly.argv()).not.toContain('ssh console');
+  });
+
+  it('one bad machine among good ones still blocks the release', async () => {
+    const fly = fakeFly({
+      machines: [machine('m0000001', 'started'), machine('m0000002', 'stopped', { EMAIL_VERIFICATION_ENABLED: false })],
+      secrets: NO_SECRET,
+      ssh: { m0000001: { remote: null } },
+    });
+    const r = await run(['runtime'], fly);
+    expect(r.code).toBe(3);
+    expect(r.out).toMatch(/m0000001 +started +unset \(runtime\)/);
+    expect(r.out).toMatch(/m0000002 +stopped +unknown/);
+  });
+
   it('one enabled machine among several blocks the release', async () => {
     const fly = fakeFly({
       machines: [machine('m0000001', 'started'), machine('m0000002', 'started')],
       secrets: WITH_SECRET,
-      ssh: { m0000001: { out: 'undefined' }, m0000002: { out: 'true' } },
+      ssh: { m0000001: { remote: null }, m0000002: { remote: 'true' } },
     });
     const r = await run(['runtime'], fly);
     expect(r.code).toBe(1);
