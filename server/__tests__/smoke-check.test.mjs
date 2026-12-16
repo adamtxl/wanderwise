@@ -243,7 +243,7 @@ describe('F5 capability marker parsing', () => {
 
 describe('F39 readiness credential handling', () => {
   const TOKEN = 'f39-synthetic-credential-7d1c4b2a9e';
-  // Wrappers that record each call's arguments and environment, then run the
+  // Record only fixed markers, never arguments or environment values. Run the
   // real tool, so the script still talks to the test server.
   function recordingPath() {
     const dir = mkdtempSync(path.join(tmpdir(), 'f39-bin-'));
@@ -257,7 +257,14 @@ describe('F39 readiness credential handling', () => {
       ).trim();
       writeFileSync(
         path.join(dir, tool),
-        `#!/bin/bash\n{ echo "ARGV ${tool} $*"; env | sed 's/^/ENV ${tool} /'; } >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`
+        `#!/bin/bash
+{
+  echo "CALL ${tool}"
+  if [[ -n "\${READINESS_TOKEN+x}" || "$*" == *"${TOKEN}"* ]] || env | grep -Fq -- "${TOKEN}"; then
+    echo CREDENTIAL_PRESENT
+  fi
+  if [[ "${tool}" == curl && " $* " == *" -H @- "* ]]; then echo HEADER_STDIN; fi
+} >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`
       );
       chmodSync(path.join(dir, tool), 0o755);
     }
@@ -298,10 +305,11 @@ describe('F39 readiness credential handling', () => {
     expect(seen.nonce).toMatch(/^[0-9a-f]{48}$/);
     expect(seen.rawHeaderNames.filter((h) => h === 'x-readiness-token')).toHaveLength(1);
     const calls = bin.log();
-    expect(calls).toMatch(/^ARGV curl .*-H @- /m);
-    expect(calls).toMatch(/^ENV python3 /m); // the recorder saw the children
-    expect(calls).not.toContain(TOKEN);
-    expect(calls).not.toMatch(/^ENV \S+ READINESS_TOKEN=/m);
+    expect(calls).toContain('HEADER_STDIN');
+    expect(calls).toContain('CALL python3');
+    expect(calls).toContain('CALL mktemp');
+    expect(calls).not.toContain('CREDENTIAL_PRESENT');
+    expect(calls.trim().split('\n').every(line => /^(CALL (curl|python3|openssl|mktemp)|HEADER_STDIN)$/.test(line))).toBe(true);
     expect(result.out).not.toContain(TOKEN);
   });
 
@@ -353,7 +361,7 @@ describe('F39 readiness credential handling', () => {
     const result = await run(url, 'legacy', TOKEN, bin);
     expect(result.code).toBe(0);
     expect(sawToken).toBe(false);
-    expect(bin.log()).not.toContain(TOKEN);
+    expect(bin.log()).not.toContain('CREDENTIAL_PRESENT');
   });
 
   it('keeps the 10 s timeout and no redirect following on the /readyz request', () => {

@@ -377,7 +377,15 @@ describe('F39 readiness credential is not inherited by flyctl', () => {
     const dir = mkdtempSync(join(tmpdir(), 'f39-rb-'));
     const log = join(dir, 'flyctl.log');
     const fly = join(dir, 'flyctl');
-    writeFileSync(fly, `#!/usr/bin/env bash\n{ echo "ARGV $*"; env | sed 's/^/ENV /'; } >> ${log}\nexit 0\n`);
+    writeFileSync(fly, `#!/usr/bin/env bash
+{
+  if [[ "$1" == deploy ]]; then echo DEPLOY; fi
+  if [[ -n "\${READINESS_TOKEN+x}" || "$*" == *"${TOKEN}"* ]] || env | grep -Fq -- "${TOKEN}"; then
+    echo CREDENTIAL_PRESENT
+  fi
+} >> ${JSON.stringify(log)}
+exit 0
+`);
     chmodSync(fly, 0o755);
     try {
       const result = await runRollback(
@@ -393,8 +401,7 @@ describe('F39 readiness credential is not inherited by flyctl', () => {
       );
       expect(result.code).toBe(0);
       const logged = readFileSync(log, 'utf8');
-      expect(logged).toContain('ARGV deploy');
-      expect(logged).not.toContain(TOKEN);
+      expect(logged.trim()).toBe('DEPLOY');
       expect(`${result.stdout}${result.stderr}`).not.toContain(TOKEN);
       expect(seen.readyzTokens).toEqual(contract === 'v2' ? [TOKEN] : []);
     } finally {
