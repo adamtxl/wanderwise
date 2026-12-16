@@ -26,21 +26,48 @@
 
 ## Secret provisioning (placeholders only)
 
-Before first v2 deployment, in order:
+Owner-operated, before the first v2 deployment. The token value is
+never a command argument, never typed or pasted anywhere, and never
+committed, logged or put in a PR. It is generated locally and passed
+to `flyctl` and `gh` on standard input only, by the shell's builtin
+`printf` (a builtin starts no process, so the value is in no process
+list or shell history).
 
-1. Owner generates a token offline: `<READINESS_TOKEN_VALUE>`.
-   Never commit it, paste it in chat, or put it in a PR.
-2. Fly first, staged to avoid an unplanned restart:
-   `fly secrets set READINESS_TOKEN=<READINESS_TOKEN_VALUE> --stage --app wanderwise-at`
-   Confirm presence by name only: `fly secrets list`.
-3. GitHub Actions second: repository secret `READINESS_TOKEN`
-   with the same value. It is referenced only in the deploy and
-   rollback jobs, never in PR verification jobs.
-4. Deploy. Smoke must pass v2 fresh verification; missing
-   server secret fails smoke visibly.
-5. Rotation: set `READINESS_TOKEN_PREVIOUS=<OLD_VALUE>` on Fly,
-   update Fly `READINESS_TOKEN=<NEW_VALUE>`, update the Actions
-   secret, verify, then unset the previous value.
+Use the independently reviewed owner procedure
+(`provision-readiness-token.sh`, revision 3, kept outside this
+repository; `status`, `new`, `replace`). In outline, it:
+
+1. Refuses to run with xtrace, automatic export, `BASH_ENV`/`ENV` or
+   inherited shell functions, and keeps the value in a function-local,
+   unexported variable.
+2. Reads both secret inventories as JSON (`fly secrets list --json`;
+   `gh api --paginate --slurp .../actions/secrets?per_page=100`) and
+   classifies `READINESS_TOKEN` as present, absent or unknown. Any
+   failed, malformed, incomplete or inconsistent listing is unknown,
+   and unknown stops before any write.
+3. Generates the value (`openssl rand -hex 32`) and writes it on
+   standard input, Fly first and staged so nothing restarts:
+
+   ```sh
+   printf '%s=%s\n' READINESS_TOKEN "$token" | fly secrets import --stage -a wanderwise-at
+   printf '%s' "$token" | gh secret set READINESS_TOKEN -R adamtxl/wanderwise --app actions
+   ```
+
+   (`$token` exists only inside the procedure's shell; these lines
+   show the form, they are not meant to be typed with a value.)
+4. Lists both inventories again and requires `READINESS_TOKEN` to be
+   present in both, by name only.
+
+The GitHub Actions secret is referenced only in the deploy and
+rollback jobs, never in PR verification jobs. Deploy next: the
+smoke check must pass v2 fresh verification; a missing server
+secret fails it visibly.
+
+Rotation: run the procedure's `replace` (both copies, the same way),
+then apply the staged Fly value with the next deploy. The server
+also accepts `READINESS_TOKEN_PREVIOUS` as an overlap value during a
+rotation; if used, set and later unset it the same way, on standard
+input with `fly secrets import --stage`, never as an argument.
 
 Rollback to a legacy image ignores the secret; no credential is
 sent to legacy or mismatched targets. WW-02B.2 coordination:
