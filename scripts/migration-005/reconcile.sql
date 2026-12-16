@@ -3,12 +3,24 @@
 --
 -- After a lost connection the server may still be finishing the earlier
 -- apply or rollback (or waiting for a lock). Classifying the state while that
--- session exists could report "absent" and then see it commit. So this
--- refuses while any other ww-migration-005 session is open, or any other
--- transaction of the migration role is older than 30 seconds. Changes nothing.
+-- session exists could report "absent" and then see it commit. So this takes
+-- the migration-005 advisory lock (5005005005) for the rest of the session,
+-- and refuses if any other session holds it: every apply and rollback session
+-- holds it from its session guard until it ends, whatever its
+-- application_name. The classification (postcheck.sql) then runs in this same
+-- session, under the lock, so no migration can commit meanwhile. It also
+-- refuses while another ww-migration-005 session is visible, or another
+-- transaction of the migration role is older than 30 seconds. Changes no data.
 \set ON_ERROR_STOP 1
 BEGIN READ ONLY;
 SET LOCAL statement_timeout = '30s';
+DO $$
+BEGIN
+  IF NOT pg_try_advisory_lock(5005005005) THEN
+    RAISE EXCEPTION 'RECONCILE NOT POSSIBLE YET: a migration-005 session holds the migration lock and may still commit. Wait, then reconcile again.';
+  END IF;
+END
+$$;
 DO $$
 DECLARE
   open_sessions int;

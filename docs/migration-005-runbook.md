@@ -74,6 +74,17 @@ it only has to be allowed to run.
 - **Post-check expectations are fixed.** `postcheck.sql` accepts only
   `expect=applied` or `expect=rolledback`. A missing, empty, misspelled or
   differently cased value is an error, and so is a missing `app_role`.
+- **The driver refuses a hostile shell environment** (exit 2, before it
+  reads the URL): automatic export (`bash -a`, `set -a`,
+  `SHELLOPTS=allexport`) or tracing (`bash -x`, `SHELLOPTS=xtrace`) in
+  force, `BASH_ENV` or `ENV` set, or any shell function inherited from the
+  environment. It then clears, value and export attribute, every variable
+  name it uses: the URL, the password and every intermediate parsing value
+  (`WW_URL`, `REST`, `AUTHORITY`, `HOSTPORT`, `USERINFO`, `URL_PASS`,
+  `REPLY`, `ESCAPED`, the decoding loop's variables and the rest), so a
+  variable exported before the driver started cannot carry any of them to a
+  child process. Run it as
+  `env -u BASH_ENV -u ENV bash scripts/migration-005/migrate-005.sh ...`.
 - **The connection URL** is read from standard input (hidden at a terminal).
   It is never taken from arguments, the environment or a file, and never
   printed. The driver refuses before connecting (exit 2) if:
@@ -84,9 +95,10 @@ it only has to be allowed to run.
   - for a non-synthetic target, `sslmode` is not `require`, `verify-ca` or
     `verify-full`;
   - the query string has any parameter other than `sslmode`, `sslrootcert`,
-    `channel_binding`, `connect_timeout` or `application_name` (a `host`,
-    `port`, `dbname`, `user`, `password`, `passfile`, `service` or `options`
-    parameter would override what was checked);
+    `channel_binding` or `connect_timeout` (a `host`, `port`, `dbname`,
+    `user`, `password`, `passfile`, `service` or `options` parameter would
+    override what was checked, and `application_name` would hide a running
+    migration session from `reconcile`);
   - the password has a malformed percent escape, or encodes NUL, CR or LF.
 - **The password never reaches an argument, an environment or the log.**
   The driver removes it from the URL before psql runs: psql's argument is the
@@ -104,6 +116,22 @@ it only has to be allowed to run.
   db5cac2104b23fc9208c8066556cc315cc6fb0caa38e02b741741a3d828b2fb4  migrations/005_email_verification.rollback.sql
   ```
 
+- **The migration session identifies itself in a way nothing can
+  override.** `session-guard.sql` runs first in the apply or rollback
+  session. It sets `application_name` itself (`ww-migration-005-apply` or
+  `-rollback`, from the driver, not the URL) and takes the migration-005
+  advisory lock (key 5005005005) for the whole session; it refuses if
+  another session holds that lock. The lock is held until the session ends,
+  that is, until the server has committed or rolled the step back, even if
+  the driver's connection was lost.
+- **One driver run per target on this machine.** `apply`, `rollback` and
+  `reconcile` take a lock directory
+  (`~/.wanderwise-migration-005/lock-<host>-<database>`) before they check,
+  write or remove the outcome marker, and refuse (exit 2, nothing done) if
+  another run holds it. A lock left by a driver that no longer exists (for
+  example after `kill -9`) is taken over. The marker is written with
+  `noclobber`, so a marker that appeared meanwhile is never overwritten.
+  Across machines, the database advisory lock is what counts.
 - **Bounded locking.** The migration and rollback run in the same session
   as `session-guard.sql`, which sets `lock_timeout = '5s'` and
   `statement_timeout = '60s'` and prints the values in force. If something
@@ -128,13 +156,16 @@ it only has to be allowed to run.
   **3, OUTCOME UNKNOWN**, keeps the marker, and refuses any further `apply`
   or `rollback` on that target (exit 2, before connecting) until
   `reconcile` has run.
-- **`reconcile` is read only.** It first refuses (and keeps the marker)
-  while any other `ww-migration-005-*` session is open on the database or
-  any other transaction of the role is older than 30 seconds, because the
-  earlier session may still commit. Then it classifies 005 with the
-  post-check: **APPLIED** (every applied check passes), **ABSENT** (every
-  rolled-back check passes), or **UNKNOWN** (neither, or a check could not
-  run; marker kept). Only APPLIED or ABSENT clears the marker.
+- **`reconcile` is read only.** In one session it runs `reconcile.sql` and
+  then the post-check. `reconcile.sql` takes the migration-005 advisory
+  lock and refuses (marker kept) if any other session holds it, whatever
+  that session's `application_name`; it also refuses while any other
+  `ww-migration-005-*` session is open or any other transaction of the role
+  is older than 30 seconds. The post-check then runs under that lock, so no
+  migration session can commit while the state is being classified:
+  **APPLIED** (every applied check passes), **ABSENT** (every rolled-back
+  check passes), or **UNKNOWN** (neither, or a check could not run; marker
+  kept). Only APPLIED or ABSENT clears the marker.
 - **No retries.** The driver runs each step once and never retries.
 
 Exit codes: 0 success; 1 a check, psql step or confirmation failed before

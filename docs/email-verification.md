@@ -578,6 +578,7 @@ Each item is an owner action. None was performed in WW-02B.2.
 | CMD-APP       | `server/__tests__/email-verification.app.test.mjs` | Real `createApp`: order, parser errors, gate ahead of session, IP keys, session effects |
 | CMD-PG        | `server/__tests__/email-verification.pg.test.mjs`  | Real PostgreSQL: migration, trigger, cascade, limits, races, atomicity, sweep           |
 | CMD-MIG-TOOLS | `server/__tests__/migration-005-tools.test.mjs`    | Migration 005 driver refusals, psql failure propagation, pinned hashes, role reporter   |
+| CMD-PG-MIG    | `server/__tests__/migration-005-reconcile.pg.test.mjs` | Real PostgreSQL: reconcile refused while a migration session can still commit     |
 
 The mocked tests install throwing `pool.query` / `pool.connect` spies before
 loading any router, inject the session store, passport, `sendEmail` and the
@@ -631,6 +632,18 @@ through `~/.pgpass`. Do not shorten these commands; a unit test checks them.
      WW_PG_TEST_DATABASE_URL='postgresql://<user>@127.0.0.1:5432/ww_synth_<name>' \
      WW_PG_TESTS=required npx vitest run server/__tests__/email-verification.pg.test.mjs
    ```
+
+CMD-PG-MIG runs the same way, with the same two variables, on
+`server/__tests__/migration-005-reconcile.pg.test.mjs`. It needs `psql` on
+`PATH` and a passwordless loopback role, never runs migration 005, and works
+only in its own `ww_t_<hex>` schema.
+
+Tests that run scripts calling `flyctl`, `gh` or `psql` use an executable
+allowlist (`server/__tests__/helpers/hermetic-exec.mjs`): the script's
+`PATH` is the test's fakes plus symlinks to exactly the tools it needs, and
+the file fails before any test if a fake is not executable or a real service
+CLI is reachable. Only CMD-PG-MIG may run the real `psql`, against the
+synthetic database.
 
 The PG tests build their own schema in a random `ww_t_<hex>` schema; they do
 not need `database.sql` to be loaded first. One scenario
