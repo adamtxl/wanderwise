@@ -272,3 +272,171 @@ describe('graceful shutdown', () => {
     agent.destroy();
   });
 });
+
+// WW-02B.2 integration of health v2 (WP-02H.3B): server.js passes the
+// startup verification's stop() to graceful shutdown as stopHealthChecks.
+describe('graceful shutdown stops health v2 startup verification', () => {
+  const { createHealthHandlers } = require('./health');
+
+  // A server whose close callback fires at once, recording the order.
+  function orderedServer(order) {
+    return {
+      close: vi.fn((cb) => {
+        order.push('server.close');
+        cb();
+      }),
+      closeIdleConnections: vi.fn(),
+      closeAllConnections: vi.fn(),
+    };
+  }
+
+  // Real health v2 handlers with a synthetic checker; never a database.
+  function startupHandlers(check) {
+    const checker = { check: vi.fn(check) };
+    const handlers = createHealthHandlers({ checker, startupBackoffMs: [0, 20, 20] });
+    return { checker, handlers };
+  }
+
+  it('stops health checks first, before the drain and pool close, once across repeated signals', async () => {
+    const order = [];
+    const pool = fakePool({ end: vi.fn(async () => order.push('pool.end')) });
+    const stopHealthChecks = vi.fn(() => order.push('stopHealthChecks'));
+    const exit = vi.fn();
+    const shutdown = createShutdown({
+      server: orderedServer(order),
+      pool,
+      stopHealthChecks,
+      state: { shuttingDown: false },
+      exit,
+      log: () => {},
+    });
+
+    await Promise.all([shutdown('SIGTERM'), shutdown('SIGTERM'), shutdown('SIGINT')]);
+    await shutdown('SIGTERM');
+
+    expect(order).toEqual(['stopHealthChecks', 'server.close', 'pool.end']);
+    expect(stopHealthChecks).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('a failing stop is logged generically and never blocks, delays or fails shutdown', async () => {
+    const order = [];
+    const pool = fakePool({ end: vi.fn(async () => order.push('pool.end')) });
+    const exit = vi.fn();
+    const logs = [];
+    const shutdown = createShutdown({
+      server: orderedServer(order),
+      pool,
+      stopHealthChecks: () => {
+        throw new Error('postgres://user:password@db.internal/prod');
+      },
+      state: { shuttingDown: false },
+      exit,
+      log: (line) => logs.push(line),
+    });
+    const started = Date.now();
+    await shutdown('SIGTERM');
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(order).toEqual(['server.close', 'pool.end']);
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(logs).toContain('Health check stop failed');
+    expect(logs.join('\n')).not.toContain('password');
+  });
+
+  it('keeps the existing drain, server-close and pool deadlines', async () => {
+    const server = {
+      close: vi.fn(() => {}), // callback never invoked
+      closeIdleConnections: vi.fn(),
+      closeAllConnections: vi.fn(),
+    };
+    const pool = fakePool({ end: vi.fn(() => new Promise(() => {})) });
+    const stopHealthChecks = vi.fn();
+    const exit = vi.fn();
+    const logs = [];
+    const shutdown = createShutdown({
+      server,
+      pool,
+      stopHealthChecks,
+      state: { shuttingDown: false },
+      drainTimeoutMs: 50,
+      serverCloseTimeoutMs: 50,
+      poolCloseTimeoutMs: 100,
+      exit,
+      log: (line) => logs.push(line),
+    });
+    const started = Date.now();
+    await shutdown('SIGTERM');
+    const elapsed = Date.now() - started;
+
+    expect(elapsed).toBeGreaterThanOrEqual(190); // 50 + 50 + 100, none skipped
+    expect(elapsed).toBeLessThan(2000);
+    expect(stopHealthChecks).toHaveBeenCalledTimes(1);
+    expect(server.closeAllConnections).toHaveBeenCalled();
+    expect(pool.end).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(logs.join('\n')).toContain('Drain deadline exceeded');
+    expect(logs.join('\n')).toContain('pool close deadline exceeded');
+  });
+
+  it('cancels a scheduled startup retry: no database check after shutdown', async () => {
+    const { checker, handlers } = startupHandlers(async () => ({ healthy: false }));
+    handlers.startStartupVerification();
+    await vi.waitFor(() => expect(checker.check).toHaveBeenCalledTimes(1));
+    // Control: without shutdown the retry would run after 20 ms.
+    const exit = vi.fn();
+    const shutdown = createShutdown({
+      server: orderedServer([]),
+      pool: fakePool(),
+      stopHealthChecks: handlers.stop,
+      state: { shuttingDown: false },
+      exit,
+      log: () => {},
+    });
+    await shutdown('SIGTERM');
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(checker.check).toHaveBeenCalledTimes(1);
+    expect(handlers.isLatched()).toBe(false);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('retries without shutdown (control for the cancellation test)', async () => {
+    const { checker, handlers } = startupHandlers(async () => ({ healthy: false }));
+    handlers.startStartupVerification();
+    await vi.waitFor(() => expect(checker.check.mock.calls.length).toBeGreaterThanOrEqual(3));
+    handlers.stop();
+  });
+
+  it('an in-flight startup check that finishes after shutdown neither retries nor latches', async () => {
+    const pending = [];
+    const { checker, handlers } = startupHandlers(
+      () => new Promise((resolve) => pending.push(resolve))
+    );
+    handlers.startStartupVerification();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const shutdown = createShutdown({
+      server: orderedServer([]),
+      pool: fakePool(),
+      stopHealthChecks: handlers.stop,
+      state: { shuttingDown: false },
+      exit: vi.fn(),
+      log: () => {},
+    });
+    await shutdown('SIGTERM');
+    pending[0]({ healthy: true }); // a success after stop must not latch
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(checker.check).toHaveBeenCalledTimes(1);
+    expect(handlers.isLatched()).toBe(false);
+  });
+
+  it('stop() is idempotent', () => {
+    const { checker, handlers } = startupHandlers(async () => ({ healthy: false }));
+    handlers.stop();
+    handlers.stop();
+    handlers.startStartupVerification();
+    expect(checker.check).not.toHaveBeenCalled();
+  });
+});

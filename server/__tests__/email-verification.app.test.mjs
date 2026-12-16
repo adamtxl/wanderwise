@@ -18,7 +18,7 @@
 //   can run;
 // - servers bind only to 127.0.0.1:0.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -51,7 +51,12 @@ pool.connect = () => {
 
 // Only now: the app, the routers and their dependencies.
 const session = require('express-session');
-const { createApp, DEFAULT_BUILD_DIR, EMAIL_VERIFICATION_PATH } = require('../app.js');
+const {
+  createApp,
+  getHealthChecks,
+  DEFAULT_BUILD_DIR,
+  EMAIL_VERIFICATION_PATH,
+} = require('../app.js');
 const verification = require('../modules/email-verification.js');
 const { createEmailVerificationRouter } = require('../routes/email-verification.router.js');
 const { createShutdownGate } = require('../modules/shutdown.js');
@@ -123,9 +128,14 @@ beforeEach(() => {
 });
 
 let openServers = [];
+let openHealthChecks = [];
 afterEach(async () => {
   for (const server of openServers) await server.close();
   openServers = [];
+  // Health v2 startup verification retries must not outlive the test.
+  for (const checks of openHealthChecks) checks.stop();
+  openHealthChecks = [];
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   expect(realPoolCalls).toEqual({ query: 0, connect: 0 });
 });
@@ -244,6 +254,8 @@ async function harness({
     shutdownGate: createShutdownGate(shutdownState),
     buildDir: dir,
   });
+  const health = getHealthChecks(app);
+  openHealthChecks.push(health);
   const server = await listen(app);
   openServers.push(server);
   const call = (options) => send(server.port, options);
@@ -289,8 +301,20 @@ async function harness({
     login,
     issue,
     healthPool,
+    health,
     shutdownState,
   };
+}
+
+// Health v2 (WP-02H.3B) runs one startup database check when createApp
+// mounts it, before any request. Wait for it to finish, so each test can
+// tell that startup query apart from any database work its request causes.
+async function startupCheckSettled(h, { latched = true } = {}) {
+  await vi.waitFor(() => {
+    expect(h.healthPool.query).toHaveBeenCalledTimes(1);
+    expect(h.health.isLatched()).toBe(latched);
+  });
+  expect(h.healthPool.queries.map((q) => q.text)).toEqual(['SELECT 1']);
 }
 
 const zeroEffects = (h) => {
@@ -368,6 +392,8 @@ describe('middleware order (REQ-19, AC-24)', () => {
       'expressInit',
       'shutdownGate',
       'catchAll:get:/healthz',
+      'catchAll:get:/livez',
+      'catchAll:get:/readyz',
       'corsExceptVerificationPreflight',
       'jsonParser',
       'urlencodedParser',
@@ -450,8 +476,15 @@ describe('middleware order (REQ-19, AC-24)', () => {
     const createCall = code.slice(code.indexOf('createApp({'));
     expect(createCall.slice(0, createCall.indexOf('});'))).toMatch(/\n\s*pool,\n/);
     const listenAt = code.indexOf('const server = app.listen(');
-    const registerAt = code.indexOf('registerShutdownHandlers({ server, pool });');
-    expect(listenAt).toBeGreaterThan(-1);
+    // Graceful shutdown also stops health v2 startup verification retries,
+    // using the handlers createApp mounted on this same app.
+    const registerCall =
+      'registerShutdownHandlers({ server, pool, stopHealthChecks: getHealthChecks(app).stop });';
+    const registerAt = code.indexOf(registerCall);
+    expect(code).toContain("const { createApp, getHealthChecks } = require('./app');");
+    expect(code.match(/registerShutdownHandlers\(/g)).toHaveLength(1);
+    expect(code.match(/getHealthChecks\(/g)).toHaveLength(1);
+    expect(listenAt).toBeGreaterThan(code.indexOf('const app = createApp({'));
     expect(registerAt).toBeGreaterThan(listenAt);
   });
 });
@@ -463,18 +496,25 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
   const layerNames = (app) =>
     app._router.stack.map((l) => (l.route ? `route:${l.route.path}` : l.name));
 
-  it('mounts the shutdown gate first and /healthz before cors and the session', async () => {
+  it('mounts the shutdown gate first and /healthz, /livez, /readyz before cors and the session', async () => {
     const h = await harness();
     const names = layerNames(h.app);
     // query and expressInit are Express 4's own layers.
-    expect(names.slice(0, 5)).toEqual([
+    expect(names.slice(0, 7)).toEqual([
       'query',
       'expressInit',
       'shutdownGate',
       'route:/healthz',
+      'route:/livez',
+      'route:/readyz',
       'corsExceptVerificationPreflight',
     ]);
-    expect(names.indexOf('route:/healthz')).toBeLessThan(names.indexOf('injectedSession'));
+    const sessionAt = names.indexOf('injectedSession');
+    expect(sessionAt).toBeGreaterThan(-1);
+    for (const route of ['route:/healthz', 'route:/livez', 'route:/readyz']) {
+      expect(names.filter((name) => name === route)).toHaveLength(1);
+      expect(names.indexOf(route)).toBeLessThan(sessionAt);
+    }
   });
 
   it('defaults to the module-level gate that registerShutdownHandlers drives', () => {
@@ -518,6 +558,8 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
   for (const flag of ['false', 'true']) {
     it(`GET /healthz answers without session, passport or cookies (flag ${flag})`, async () => {
       const h = await harness({ env: baseEnv({ EMAIL_VERIFICATION_ENABLED: flag }) });
+      // The one startup query has latched readiness; the poll adds none.
+      await startupCheckSettled(h);
       const res = await h.call({
         method: 'GET',
         path: '/healthz',
@@ -526,6 +568,7 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
       expect(res.status).toBe(200);
       expect(JSON.parse(res.text)).toEqual({ status: 'ok' });
       expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.headers['x-health-contract']).toBe('2');
       expect(res.headers['set-cookie']).toBeUndefined();
       expect(h.sess.calls).toEqual([]);
       expect(h.sess.storeCalls()).toBe(0);
@@ -536,22 +579,51 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
     });
   }
 
-  it('GET /healthz returns a generic 503 when the database check fails', async () => {
+  it('GET /healthz returns a generic 503 when the startup database check fails', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const h = await harness({ healthPool: fakeHealthPool({ healthy: false }) });
+      // The first startup attempt failed, so readiness is not latched.
+      // Stopping now cancels the scheduled retry, so any further query
+      // could only come from the request.
+      await startupCheckSettled(h, { latched: false });
+      h.health.stop();
       const res = await h.call({ method: 'GET', path: '/healthz' });
       expect(res.status).toBe(503);
       expect(JSON.parse(res.text)).toEqual({ status: 'unavailable' });
       expect(res.text).not.toMatch(/synthetic health failure/);
+      expect(res.headers['x-health-contract']).toBe('2');
       expect(h.sess.calls).toEqual([]);
+      expect(h.healthPool.query).toHaveBeenCalledTimes(1);
+      expect(h.health.isLatched()).toBe(false);
     } finally {
       errors.mockRestore();
     }
   });
 
+  // Positive control for the gated /readyz case below: with a valid token
+  // and a fresh nonce, /readyz does one fresh database check of its own.
+  const READINESS_TOKEN = 'synthetic-readiness-token-for-tests-0001';
+  const readyzHeaders = () => ({
+    'X-Readiness-Token': READINESS_TOKEN,
+    'X-Readiness-Nonce': randomBytes(24).toString('base64url'),
+  });
+  it('GET /readyz with a valid token and fresh nonce does exactly one fresh database check', async () => {
+    vi.stubEnv('READINESS_TOKEN', READINESS_TOKEN);
+    const h = await harness();
+    await startupCheckSettled(h);
+    const res = await h.call({ method: 'GET', path: '/readyz', headers: readyzHeaders() });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text)).toMatchObject({ status: 'ok', contract: 2 });
+    expect(h.healthPool.query).toHaveBeenCalledTimes(2);
+    expect(h.sess.calls).toEqual([]);
+  });
+
   const GATED = [
     ['GET', '/healthz', {}],
+    ['GET', '/livez', {}],
+    // Valid credentials: without the gate this would run a fresh check.
+    ['GET', '/readyz', { headers: readyzHeaders }],
     ['POST', '/api/user/email-verification/request', { json: {} }],
     ['POST', '/api/user/email-verification/confirm', { json: { token: 'A'.repeat(43) } }],
     ['OPTIONS', '/api/user/email-verification/request', {}],
@@ -562,13 +634,18 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
   for (const flag of ['false', 'true']) {
     for (const [method, reqPath, extra] of GATED) {
       it(`once shutting down, ${method} ${reqPath} gets 503 before any other work (flag ${flag})`, async () => {
+        vi.stubEnv('READINESS_TOKEN', READINESS_TOKEN);
         const h = await harness({ env: baseEnv({ EMAIL_VERIFICATION_ENABLED: flag }) });
+        // Before shutdown, the only database work is health v2's one
+        // startup check (accepted WP-02H.3B behavior).
+        await startupCheckSettled(h);
         h.shutdownState.shuttingDown = true;
+        const { headers: extraHeaders, ...rest } = extra;
         const res = await h.call({
           method,
           path: reqPath,
-          headers: { Origin: 'http://localhost:5173' },
-          ...extra,
+          headers: { Origin: 'http://localhost:5173', ...(extraHeaders ? extraHeaders() : {}) },
+          ...rest,
         });
         expect(res.status).toBe(503);
         expect(JSON.parse(res.text)).toEqual({ status: 'unavailable' });
@@ -577,7 +654,10 @@ describe('WP-01C shutdown gate and WP-01B health in createApp', () => {
         expect(res.headers['set-cookie']).toBeUndefined();
         expect(h.sess.calls).toEqual([]);
         expect(h.sess.storeCalls()).toBe(0);
-        expect(h.healthPool.query).not.toHaveBeenCalled();
+        // The gated request adds no database work: still only the startup
+        // query, on the health pool, and none on the real pool.
+        expect(h.healthPool.query).toHaveBeenCalledTimes(1);
+        expect(h.healthPool.queries.map((q) => q.text)).toEqual(['SELECT 1']);
         expect(realPoolCalls).toEqual({ query: 0, connect: 0 });
         zeroEffects(h);
       });

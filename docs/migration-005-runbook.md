@@ -232,7 +232,10 @@ Do it in a quiet period, in a scratch working directory.
 
 6. **After.**
    - `curl -s https://wanderwise-at.fly.dev/healthz` should print
-     `{"status":"ok"}`.
+     `{"status":"ok"}`. Under health contract v2 this shows the app is up
+     and passed its startup database check; it does not query the database
+     per request. Database access after the migration is shown by the
+     driver's post-check above.
    - This should print `404`:
      `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' https://wanderwise-at.fly.dev/api/user/email-verification/request`
    - Optional: change your own profile email and change it back.

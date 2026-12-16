@@ -4,7 +4,7 @@
 // the current working directory; everything else resolves from this file.
 require('dotenv').config();
 
-const { createApp } = require('./app');
+const { createApp, getHealthChecks } = require('./app');
 const pool = require('./modules/pool');
 const { registerShutdownHandlers } = require('./modules/shutdown');
 const sessionMiddleware = require('./modules/session-middleware');
@@ -13,8 +13,8 @@ const passport = require('./strategies/user.strategy');
 
 const PORT = process.env.PORT || 8080;
 
-// createApp mounts the WP-01C shutdown gate first and the WP-01B
-// health endpoint before session and passport.
+// createApp mounts the WP-01C shutdown gate first and the health v2
+// endpoints (WP-02H.3B) before session and passport.
 const app = createApp({
   env: process.env,
   sessionMiddleware,
@@ -23,8 +23,10 @@ const app = createApp({
   pool,
 });
 
-// Process lifecycle (WP-01C) stays in this entry point.
+// Process lifecycle (WP-01C) stays in this entry point. Shutdown stops
+// health v2 startup verification retries before draining and closing the
+// pool.
 const server = app.listen(PORT, () => {
   console.log(`Server listening on port: ${PORT}`);
 });
-registerShutdownHandlers({ server, pool });
+registerShutdownHandlers({ server, pool, stopHealthChecks: getHealthChecks(app).stop });

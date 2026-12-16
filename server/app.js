@@ -3,7 +3,8 @@
 //
 // Middleware order (keep it exactly):
 //  0a. shutdown gate (WP-01C): first, before any other work
-//  0b. GET /healthz (WP-01B): before cors, session and passport
+//  0b. GET /healthz, /livez, /readyz (WP-02H.3B health v2): before cors,
+//      session and passport
 //  1. cors                 7. trust proxy (production only)
 //  2. express.json         8. session
 //  3. express.urlencoded   9. passport.initialize, passport.session
@@ -16,7 +17,10 @@
 //
 // The process lifecycle (listen, registerShutdownHandlers) stays in
 // server/server.js. The gate here and the handlers there share the
-// module-level shutdownState in ./modules/shutdown.
+// module-level shutdownState in ./modules/shutdown. Health v2 starts its
+// startup database verification when mounted (accepted WP-02H.3B
+// behavior); getHealthChecks(app) returns its handlers so server.js can
+// pass stop() to graceful shutdown.
 //
 // 4 and 5 sit before static files and the session middleware, so with
 // EMAIL_VERIFICATION_ENABLED off a verification request never reaches the
@@ -60,6 +64,21 @@ const VERIFICATION_PATH_PATTERN = /^\/api\/user\/email-verification(?:\/|$)/i;
 // from any directory.
 const DEFAULT_BUILD_DIR = path.join(__dirname, '../build');
 
+// app -> the health v2 handlers mountHealthRoute returned for it.
+const healthChecksByApp = new WeakMap();
+
+/**
+ * The health v2 handlers createApp mounted on app: stop() ends startup
+ * verification retries; isLatched() reports the startup latch.
+ * @param {object} app
+ * @returns {{ stop: Function, isLatched: Function }}
+ */
+function getHealthChecks(app) {
+  const checks = healthChecksByApp.get(app);
+  if (!checks) throw new TypeError('getHealthChecks needs an app built by createApp');
+  return checks;
+}
+
 /**
  * @param {{
  *   env: Record<string, string | undefined>,
@@ -76,7 +95,8 @@ const DEFAULT_BUILD_DIR = path.join(__dirname, '../build');
  *   buildDir?: string,
  * }} options
  *
- * pool is the shared pool (./modules/pool); /healthz queries it.
+ * pool is the shared pool (./modules/pool); health v2 startup
+ * verification and authenticated /readyz query it.
  * shutdownGate defaults to the module-level gate whose state
  * registerShutdownHandlers sets; tests may inject their own.
  */
@@ -116,9 +136,10 @@ function createApp({
   // generic 503 before health, session, auth, or database work.
   app.use(shutdownGate);
 
-  // WP-01B health endpoint, before session/passport so checks need
-  // no auth and create no session.
-  mountHealthRoute(app, { pool });
+  // Health v2 (WP-02H.3B): /healthz, /livez, /readyz, before cors,
+  // session and passport so checks need no session and create none.
+  // The single mount point; it starts startup verification.
+  healthChecksByApp.set(app, mountHealthRoute(app, { pool }));
 
   // Enable CORS for development (adjust origin if needed)
   const corsMiddleware = cors({
@@ -183,4 +204,4 @@ function createApp({
   return app;
 }
 
-module.exports = { createApp, DEFAULT_BUILD_DIR, EMAIL_VERIFICATION_PATH };
+module.exports = { createApp, getHealthChecks, DEFAULT_BUILD_DIR, EMAIL_VERIFICATION_PATH };

@@ -46,15 +46,22 @@ Two WP-01 layers come before everything below:
 - the WP-01C shutdown gate (`server/modules/shutdown.js`), first of all, so
   requests that arrive after SIGTERM get a generic 503 before any health,
   session, auth or database work;
-- `GET /healthz` (WP-01B, `mountHealthRoute` from `server/modules/health.js`),
-  before `cors`, the session and passport, so health checks need no auth and
-  create no session.
+- `GET /healthz`, `GET /livez` and `GET /readyz` (health contract v2,
+  WP-02H.3B, docs/health-contract.md; one `mountHealthRoute` call from
+  `server/modules/health.js`), before `cors`, the session and passport, so
+  health checks need no session and create none. `/readyz` authenticates
+  with its own readiness token, never the session.
 
-`createApp` takes the shared `pool` for `/healthz` and an optional
-`shutdownGate` (default: the module-level gate). `server/server.js` keeps the
-process lifecycle: it passes the one shared pool to `createApp` and to the
-verification router, calls `app.listen`, then
-`registerShutdownHandlers({ server, pool })`.
+`createApp` takes the shared `pool` for health v2 and an optional
+`shutdownGate` (default: the module-level gate). Mounting health v2 starts
+its startup database verification (one check, with bounded retries until it
+latches); `getHealthChecks(app)` returns those handlers. `server/server.js`
+keeps the process lifecycle: it passes the one shared pool to `createApp`
+and to the verification router, calls `app.listen`, then
+`registerShutdownHandlers({ server, pool, stopHealthChecks: getHealthChecks(app).stop })`.
+On SIGTERM or SIGINT, shutdown stops startup verification retries first,
+then drains, closes the server and closes the pool within the existing
+WP-01C deadlines.
 
 1. `cors` (origin `http://localhost:5173`, credentials, unchanged), except
    that it does not end `OPTIONS` on the verification paths itself (below)
@@ -498,8 +505,9 @@ Each item is an owner action. None was performed in WW-02B.2.
 
 1. [ ] Deploy the backend with `EMAIL_VERIFICATION_ENABLED` unset or `false`.
        Since WP-01A, merging to `master` is the deployment: CI verifies the
-       commit, deploys it, then runs the `/healthz` smoke check
-       (docs/ci-deployment.md). Confirm the flag is unset or `false` in Fly
+       commit, deploys it, then runs the post-deploy smoke check (health v2
+       fresh `/readyz` verification, docs/health-contract.md and
+       docs/ci-deployment.md). Confirm the flag is unset or `false` in Fly
        secrets before merging, and that the smoke check passed after.
 2. [ ] Apply and verify migration 005 in production through the separately
        authorized procedure in migration-005-runbook.md (development
@@ -722,10 +730,19 @@ replaces REQ-19's list:
    verification paths with its own `204`; those requests get `404` (flag
    off) or `405` (flag on) with both security headers. Origin and
    credentials are unchanged on every path.
-4. _WP-01 layers first._ The WP-01C shutdown gate is the first middleware,
-   and `GET /healthz` (WP-01B) follows it, before `cors`, the session and
-   passport. `createApp` takes the shared `pool` for `/healthz`;
-   `server/server.js` keeps `listen` and `registerShutdownHandlers`.
+4. _WP-01 and health v2 layers first._ The WP-01C shutdown gate is the
+   first middleware. The health contract v2 routes (WP-02H.3B) follow it, in
+   this order: `GET /healthz`, `GET /livez`, `GET /readyz`, all before
+   `cors`, the session and passport, from the single
+   `mountHealthRoute(app, { pool })` call. `createApp` takes the one shared
+   `pool` for them. Mounting starts health v2's startup database
+   verification (accepted WP-02H.3B behavior); the shutdown gate still
+   answers every request that arrives after shutdown begins, health routes
+   included, with `503` and no session, store or database work of its own.
+   `server/server.js` keeps `listen` and `registerShutdownHandlers`, and
+   passes `stopHealthChecks: getHealthChecks(app).stop`, so shutdown stops
+   startup verification retries before draining and closing the pool,
+   within the unchanged WP-01C deadlines.
 
 **D3. A-25: eleven parser error types.** `bodyErrorHandler` recognizes the
 eight A-25 types plus the three the installed body-parser and raw-body
