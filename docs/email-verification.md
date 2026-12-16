@@ -495,7 +495,9 @@ page must:
   breadcrumb or error payload may contain the fragment);
 - send `Referrer-Policy: no-referrer` for the page;
 - `POST /api/user/email-verification/confirm` with
-  `{ "token": "..." }` and `Content-Type: application/json`;
+  `{ "token": "..." }` and `Content-Type: application/json`, by relative URL
+  so the request stays same-origin (D2.3): through the Vite dev proxy in
+  development, and to the serving origin in production;
 - show one generic message for 400 (the link is invalid or has expired) and
   offer to request a new email.
 
@@ -695,9 +697,10 @@ disposable database and the owner's own inbox.
 | POST /confirm 200, verified           | pending |      |     |
 | Second POST 400 INVALID_TOKEN         | pending |      |     |
 
-## 14. Specification amendments (WW-02B.2): proposed for owner approval
+## 14. Specification amendments (WW-02B.2): approved
 
-**Status: proposed, awaiting owner approval.** The independent WW-02B.2
+**Status: approved by the owner on 2026-12-16, as revised, with the D2
+same-origin clarification below.** The independent WW-02B.2
 review accepted the implementation for PR preparation with
 `EMAIL_VERIFICATION_ENABLED` disabled and asked for these amendments to be
 prepared for approval. They change the specification so it matches the
@@ -733,6 +736,33 @@ replaces REQ-19's list:
    verification paths with its own `204`; those requests get `404` (flag
    off) or `405` (flag on) with both security headers. Origin and
    credentials are unchanged on every path.
+
+   _Same-origin assumption (clarification, 2026-12-16)._ This relies on
+   browsers calling the two verification endpoints same-origin, so they
+   never send a CORS preflight there. That holds for the supported request
+   flows: in production the Express server serves the built frontend and the
+   API from one origin; in development the page comes from the Vite dev
+   server (`http://localhost:5173`) and `vite.config.mjs` proxies `/api` to
+   `http://localhost:8080` server-side, so the browser still sees one origin.
+   The frontend must therefore call these endpoints by relative URL
+   (`/api/user/email-verification/...`), never through an absolute API base
+   URL or another host or port. A page on any other origin (for example
+   `http://localhost:5173` calling `http://localhost:8080` directly) makes
+   the browser preflight the JSON `POST`; the preflight gets `404` or `405`
+   without CORS headers, and the browser blocks the request. That is
+   intended: the verification endpoints are not a cross-origin API, and
+   allowing cross-origin use would be a separate, reviewed change.
+
+   Verified 2026-12-16 in headless Chrome through the real Vite dev proxy
+   and the real `createApp` (synthetic in-memory database, fake mailer): a
+   signed-in `POST /request` with `Content-Type: application/json` and
+   `X-Expected-User-Id`, then `POST /confirm` with the emailed token, sent no
+   `OPTIONS`; with the flag off both got the backend's `404`, with it on
+   `202` then `200` (`verified`). The same held with the page served by the
+   backend itself (the production shape). The cross-origin control was
+   preflighted, answered `404` (flag off) or `405` (flag on), and blocked by
+   the browser.
+
 4. _WP-01 and health v2 layers first._ The WP-01C shutdown gate is the
    first middleware. The health contract v2 routes (WP-02H.3B) follow it, in
    this order: `GET /healthz`, `GET /livez`, `GET /readyz`, all before
@@ -774,10 +804,10 @@ stay out of the reference schema.
 non-ASCII hosts are rejected, while case, a default `:443` and a trailing `/`
 are normalized.
 
-| Amendment | Decision | Date | By  |
-| --------- | -------- | ---- | --- |
-| D1        | pending  |      |     |
-| D2        | pending  |      |     |
-| D3        | pending  |      |     |
-| D4        | pending  |      |     |
-| D5        | pending  |      |     |
+| Amendment | Decision                                          | Date       | By    |
+| --------- | ------------------------------------------------- | ---------- | ----- |
+| D1        | approved                                          | 2026-12-16 | Owner |
+| D2        | approved, with the D2.3 same-origin clarification | 2026-12-16 | Owner |
+| D3        | approved                                          | 2026-12-16 | Owner |
+| D4        | approved                                          | 2026-12-16 | Owner |
+| D5        | approved                                          | 2026-12-16 | Owner |

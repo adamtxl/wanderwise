@@ -2171,6 +2171,34 @@ describe('installed body-parser error types (R4, A-25)', () => {
   });
 });
 
+// D2.3 same-origin assumption: the verification endpoints answer OPTIONS
+// with 404/405 and no CORS headers, which only works while browsers call
+// them same-origin. Guard the two things that keep it so.
+describe('same-origin request flow (D2.3)', () => {
+  it('the Vite dev server proxies /api to the backend on port 8080', () => {
+    const config = fs.readFileSync(path.join(REPO_DIR, 'vite.config.mjs'), 'utf8');
+    expect(config).toMatch(/proxy:\s*\{\s*'\/api':\s*'http:\/\/localhost:8080',?\s*\}/);
+  });
+
+  it('no frontend source calls the API through an absolute URL or a base URL', () => {
+    const offenders = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(m?jsx?|tsx?)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+          const text = fs.readFileSync(full, 'utf8');
+          if (/https?:\/\/[^'"`\s]*\/api\//.test(text) || /\bbaseURL\b/.test(text)) {
+            offenders.push(path.relative(REPO_DIR, full));
+          }
+        }
+      }
+    };
+    walk(path.join(REPO_DIR, 'src'));
+    expect(offenders).toEqual([]);
+  });
+});
+
 describe('reference schema (R5, REQ-3)', () => {
   const schema = fs.readFileSync(path.join(REPO_DIR, 'database.sql'), 'utf8');
   const migration = fs.readFileSync(
