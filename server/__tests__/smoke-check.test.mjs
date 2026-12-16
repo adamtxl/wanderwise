@@ -248,7 +248,7 @@ describe('F39 readiness credential handling', () => {
   function recordingPath() {
     const dir = mkdtempSync(path.join(tmpdir(), 'f39-bin-'));
     const log = path.join(dir, 'calls.log');
-    for (const tool of ['curl', 'python3', 'openssl']) {
+    for (const tool of ['curl', 'python3', 'openssl', 'mktemp']) {
       // python3 may be a version-manager shim that searches PATH again, so
       // record the interpreter itself.
       const real = (tool === 'python3'

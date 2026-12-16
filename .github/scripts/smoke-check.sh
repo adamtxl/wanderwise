@@ -18,9 +18,6 @@ base="${base%/}"
 attempts="${2:-12}"
 delay_seconds="${3:-5}"
 expected="${EXPECTED_CONTRACT:-v2}"
-body_file="$(mktemp)"
-trap 'rm -f "$body_file"' EXIT
-
 case "$expected" in
   v2|legacy) ;;
   *) echo "::error::EXPECTED_CONTRACT must be v2 or legacy"; exit 1 ;;
@@ -39,6 +36,9 @@ esac
 # Keep the value in this shell only: curl, python3 and openssl must not
 # inherit it.
 export -n READINESS_TOKEN
+
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
 
 probe() {
   local headers code contracts contract
