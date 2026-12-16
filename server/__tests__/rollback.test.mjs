@@ -58,6 +58,7 @@ function runRollback(env, args = []) {
           HEALTH_URL: healthUrl,
           SMOKE_ATTEMPTS: '3',
           SMOKE_DELAY: '0',
+          EXPECTED_CONTRACT: 'legacy',
           ...env,
         },
       },
@@ -334,5 +335,29 @@ describe('workflow input validation', () => {
       expect(check('Rollback')).resolves.not.toBe(0),
       expect(check(' ROLLBACK')).resolves.not.toBe(0),
     ]);
+  });
+});
+
+describe('F4 prerequisites before flyctl', () => {
+  it.each([
+    ['invalid contract', { EXPECTED_CONTRACT: 'bogus' }],
+    ['v2 missing token', { EXPECTED_CONTRACT: 'v2', READINESS_TOKEN: '' }],
+  ])('%s: zero deployment commands', async (_n, env) => {
+    const { script, log, dir } = stubFlyctl({ releases });
+    const result = await runRollback(
+      { FLYCTL: script, LOCK_FILE: join(dir, 'lock'), ...env },
+      ['registry.fly.io/wanderwise-at:git-good']
+    );
+    expect(result.code).not.toBe(0);
+    const logged = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    expect(logged).not.toContain('deploy');
+  });
+  it('legacy rollback works without readiness token', async () => {
+    const { script, dir } = stubFlyctl({ releases });
+    const result = await runRollback(
+      { FLYCTL: script, LOCK_FILE: join(dir, 'lock'), EXPECTED_CONTRACT: 'legacy', READINESS_TOKEN: '' },
+      ['registry.fly.io/wanderwise-at:git-good']
+    );
+    expect(result.code).toBe(0);
   });
 });

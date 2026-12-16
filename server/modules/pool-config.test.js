@@ -150,7 +150,7 @@ describe('pool resilience', () => {
         .mockResolvedValue({ rows: [] }),
     };
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const handler = createHealthHandler({ pool, timeoutMs: 100, cacheMs: 10 });
+    const handler = createHealthHandler({ pool, timeoutMs: 100, cacheMs: 10, startupBackoffMs: [0, 5, 5] });
     const mockRes = () => ({
       code: null,
       set() {
@@ -169,9 +169,13 @@ describe('pool resilience', () => {
     await handler({}, failed);
     expect(failed.code).toBe(503);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const recovered = mockRes();
-    await handler({}, recovered);
+    let recovered;
+    for (let i = 0; i < 50; i += 1) {
+      recovered = mockRes();
+      await handler({}, recovered);
+      if (recovered.code === 200) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     expect(recovered.code).toBe(200);
     vi.restoreAllMocks();
   });
