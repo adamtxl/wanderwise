@@ -9,6 +9,9 @@
 #   rollback              confirmation, guarded rollback, post-check rolledback
 #   postcheck-applied     read only
 #   postcheck-rolledback  read only
+#   reconcile             read only: after an apply or rollback that did not
+#                         end validated, classify 005 as applied, absent or
+#                         unknown; the only way to clear the outcome marker
 #
 # The connection URL is read from standard input (hidden when it is a
 # terminal), never from arguments, the environment or a file, and is never
@@ -16,12 +19,27 @@
 # for the application's own role. Apply and rollback then ask you to type the
 # database host to confirm.
 #
+# Credentials: the password is removed from the URL before psql runs. psql
+# gets the URL without it as its argument, and the password through a
+# one-line password file (mode 0600, in a private directory created for this
+# run and removed when the driver exits). No password reaches any process's
+# arguments or environment, or the log.
+#
+# Unknown outcomes: before apply or rollback changes anything, the driver
+# records an outcome marker for the target (under $HOME, no credentials). Only
+# a validated finish removes it. Any other end (psql failure, lost connection,
+# failed post-check, interrupted run) leaves it, and apply and rollback then
+# refuse that target until `reconcile` has classified its state read only.
+# The driver never retries a step.
+#
 # --synthetic restricts the target to a marked loopback ww_synth_ database
 # (rehearsals). Without it, loopback targets are refused and sslmode must be
 # require, verify-ca or verify-full.
 #
-# Exit codes: 0 success; 1 a check, psql or confirmation failed; 2 refused
-# before connecting (usage, URL, file hashes).
+# Exit codes: 0 success; 1 a check, psql or confirmation failed and nothing
+# was attempted that could change the database; 2 refused before connecting
+# (usage, URL, file hashes, outcome marker); 3 OUTCOME UNKNOWN: an apply or
+# rollback was started and not validated, run reconcile before anything else.
 set -euo pipefail
 umask 077
 
@@ -34,6 +52,12 @@ MIGRATION="$REPO/migrations/005_email_verification.sql"
 ROLLBACK="$REPO/migrations/005_email_verification.rollback.sql"
 
 die() { echo "migrate-005: $2" >&2; exit "$1"; }
+
+PRIVATE_DIR=""
+cleanup() { [ -z "$PRIVATE_DIR" ] || rm -rf "$PRIVATE_DIR"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # --- arguments -----------------------------------------------------------------
 STEP="${1:-}"
@@ -48,10 +72,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$STEP" in
-  preflight | apply | rollback | postcheck-applied | postcheck-rolledback) ;;
-  *) die 2 "usage: migrate-005.sh preflight|apply|rollback|postcheck-applied|postcheck-rolledback --app-role <role> [--synthetic]" ;;
+  preflight | apply | rollback | postcheck-applied | postcheck-rolledback | reconcile) ;;
+  *) die 2 "usage: migrate-005.sh preflight|apply|rollback|postcheck-applied|postcheck-rolledback|reconcile --app-role <role> [--synthetic]" ;;
 esac
-[ -n "$APP_ROLE" ] || die 2 "--app-role <role> is required: the application's effective role (runbook step A2)"
+[ -n "$APP_ROLE" ] || die 2 "--app-role <role> is required: the application's effective role (runbook section 3)"
 [[ "$APP_ROLE" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die 2 "--app-role must be a plain lowercase role name"
 
 # --- pinned files ----------------------------------------------------------------
@@ -82,6 +106,10 @@ HOSTPORT="${AUTHORITY##*@}"
 USERINFO=""
 [ "$HOSTPORT" != "$AUTHORITY" ] && USERINFO="${AUTHORITY%@*}"
 URL_USER="${USERINFO%%:*}"
+URL_PASS=""
+HAS_PASS=0
+if [ "$USERINFO" != "$URL_USER" ]; then HAS_PASS=1; URL_PASS="${USERINFO#*:}"; fi
+case "$HOSTPORT" in *,*) die 2 "URL must name exactly one host" ;; esac
 if [[ "$HOSTPORT" == \[* ]]; then HOST="${HOSTPORT%%]*}]"; else HOST="${HOSTPORT%%:*}"; fi
 PATHQ="${REST#"$AUTHORITY"}"
 PATHQ="${PATHQ#/}"
@@ -90,7 +118,21 @@ QUERY=""
 [ "$PATHQ" != "$DBNAME" ] && QUERY="${PATHQ#*\?}"
 [ -n "$HOST" ] && [ -n "$DBNAME" ] || die 2 "URL must include a host and a database name"
 [ -z "$URL_USER" ] || [ "$URL_USER" = "$APP_ROLE" ] || die 2 "the URL's user is not the application role $APP_ROLE"
-SSLMODE="$(printf '%s' "$QUERY" | tr '&' '\n' | sed -n 's/^sslmode=//p' | tail -1)"
+# Only parameters that cannot change the target or the credentials. host,
+# hostaddr, port, dbname, user, password, passfile, service and options in the
+# query would override what was checked above, so anything else is refused.
+SSLMODE=""
+if [ -n "$QUERY" ]; then
+  OLD_IFS="$IFS"; IFS='&'
+  for PARAM in $QUERY; do
+    case "${PARAM%%=*}" in
+      sslmode) SSLMODE="${PARAM#*=}" ;;
+      sslrootcert | channel_binding | connect_timeout | application_name) ;;
+      *) IFS="$OLD_IFS"; die 2 "URL query parameter '${PARAM%%=*}' is not allowed (allowed: sslmode, sslrootcert, channel_binding, connect_timeout, application_name)" ;;
+    esac
+  done
+  IFS="$OLD_IFS"
+fi
 case "$HOST" in localhost | 127.0.0.1 | "[::1]") LOOPBACK=1 ;; *) LOOPBACK=0 ;; esac
 if [ "$SYNTHETIC" = 1 ]; then
   [ "$LOOPBACK" = 1 ] || die 2 "--synthetic targets must be loopback"
@@ -100,6 +142,81 @@ else
   case "$SSLMODE" in require | verify-ca | verify-full) ;; *) die 2 "sslmode must be require, verify-ca or verify-full" ;; esac
 fi
 
+# --- credentials -------------------------------------------------------------------
+# Percent-decode $1 into REPLY. Refuses malformed escapes and NUL, CR or LF
+# (a password file line cannot hold them). Builtins only: the value never
+# reaches another process.
+pct_decode() {
+  local LC_ALL=C s="$1" out="" c hex ch
+  while [ -n "$s" ]; do
+    c="${s:0:1}"
+    if [ "$c" = "%" ]; then
+      hex="${s:1:2}"
+      [[ "$hex" =~ ^[0-9A-Fa-f]{2}$ ]] || return 1
+      case "$hex" in 00 | 0[aAdD]) return 1 ;; esac
+      printf -v ch "\\x$hex"
+      out="$out$ch"
+      s="${s:3}"
+    else
+      out="$out$c"
+      s="${s:1}"
+    fi
+  done
+  REPLY="$out"
+}
+
+PRIVATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ww-migrate-005.XXXXXX")" || die 2 "cannot create a private directory"
+chmod 700 "$PRIVATE_DIR"
+PASSFILE_ENV=()
+if [ "$HAS_PASS" = 1 ]; then
+  pct_decode "$URL_PASS" || die 2 "the URL's password has a malformed or unsupported percent escape"
+  # Password file syntax: backslash and colon are escaped (a character loop,
+  # since ${var//...} replacement rules differ between bash versions). Any
+  # host, port, database and user: the file exists only for this run.
+  ESCAPED=""
+  BS='\'
+  while [ -n "$REPLY" ]; do
+    case "${REPLY:0:1}" in
+      "$BS") ESCAPED="$ESCAPED$BS$BS" ;;
+      :) ESCAPED="$ESCAPED$BS:" ;;
+      *) ESCAPED="$ESCAPED${REPLY:0:1}" ;;
+    esac
+    REPLY="${REPLY:1}"
+  done
+  printf '*:*:*:*:%s\n' "$ESCAPED" > "$PRIVATE_DIR/pgpass"
+  chmod 600 "$PRIVATE_DIR/pgpass"
+  PASSFILE_ENV=(PGPASSFILE="$PRIVATE_DIR/pgpass")
+  REPLY=""; ESCAPED=""
+  # The URL psql sees has no password.
+  WW_URL="${WW_URL%%://*}://$URL_USER@$HOSTPORT${PATHQ:+/$PATHQ}"
+fi
+URL_PASS=""
+USERINFO=""
+
+# --- outcome marker ----------------------------------------------------------------
+STATE_DIR="$HOME/.wanderwise-migration-005"
+MARKER="$STATE_DIR/outcome-unknown-$(printf '%s-%s' "$HOST" "$DBNAME" | tr -c 'A-Za-z0-9._-' '_')"
+marker_set() {
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" &&
+    printf 'step=%s\nhost=%s\ndatabase=%s\nstarted=%s\nlog=%s\n' "$1" "$HOST" "$DBNAME" "$STAMP" "$LOG" > "$MARKER" ||
+    die 1 "cannot record the outcome marker in $STATE_DIR; nothing was changed"
+}
+marker_clear() { rm -f "$MARKER"; }
+unknown() {
+  echo "migrate-005: OUTCOME UNKNOWN: $1" >&2
+  echo "The $STEP may or may not have been committed. Do not retry and do not run any" >&2
+  echo "other step that changes the database. Run, read only:" >&2
+  echo "  bash scripts/migration-005/migrate-005.sh reconcile --app-role $APP_ROLE$( [ "$SYNTHETIC" = 1 ] && echo ' --synthetic')" >&2
+  echo "Outcome marker: $MARKER   Log: $LOG" >&2
+  exit 3
+}
+
+# A target with an unresolved apply or rollback is refused for any change.
+case "$STEP" in
+  apply | rollback)
+    [ ! -e "$MARKER" ] || die 2 "REFUSED: an earlier apply or rollback on this target has an unknown outcome ($MARKER). Run reconcile first; nothing was changed." ;;
+esac
+
 # --- running psql ------------------------------------------------------------------
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG="$PWD/migration-005-$STEP-$STAMP.log"
@@ -107,13 +224,14 @@ BASELINE_FILE="$PWD/migration-005-baseline-$(printf '%s-%s' "$HOST" "$DBNAME" | 
 GUARD=()
 [ "$SYNTHETIC" = 1 ] && GUARD=(-f "$HERE/synthetic-guard.sql")
 
-# Only PATH and HOME are passed on: no PG* variables, no inherited settings,
-# no ~/.psqlrc. Output goes to the terminal and the log; with pipefail the
+# Only PATH, HOME and (with a password) PGPASSFILE are passed on: no other PG*
+# variables, no inherited settings, no ~/.psqlrc. Output goes to the terminal and the log; with pipefail the
 # pipeline fails whenever psql fails.
 run_psql() {
   local name="$1"; shift
   echo "== psql: $name" | tee -a "$LOG"
-  env -i PATH="$PATH" HOME="$HOME" PGAPPNAME="ww-migration-005-$STEP" PGCONNECT_TIMEOUT=15 \
+  env -i PATH="$PATH" HOME="$HOME" ${PASSFILE_ENV[@]+"${PASSFILE_ENV[@]}"} \
+    PGAPPNAME="ww-migration-005-$STEP" PGCONNECT_TIMEOUT=15 \
     psql "$WW_URL" -X -v ON_ERROR_STOP=1 -v app_role="$APP_ROLE" ${GUARD[@]+"${GUARD[@]}"} "$@" 2>&1 | tee -a "$LOG"
 }
 
@@ -131,14 +249,22 @@ preflight() {
   echo "preflight passed; baseline saved to $BASELINE_FILE" | tee -a "$LOG"
 }
 
-postcheck() {
-  local expect="$1" out; out="$(mktemp)"
+# Runs postcheck.sql; succeeds only with exit 0 and the success line. Leaves
+# the reported baseline in POSTCHECK_BASELINE.
+POSTCHECK_BASELINE=""
+postcheck_passes() {
+  local expect="$1" out="$PRIVATE_DIR/postcheck-$1.out"
   case "$expect" in applied | rolledback) ;; *) die 2 "internal: bad expect $expect" ;; esac
-  if ! run_psql "postcheck $expect" -v expect="$expect" -f "$HERE/postcheck.sql" | tee "$out"; then
-    rm -f "$out"; die 1 "POSTCHECK FAILED (expect=$expect). See $LOG"
-  fi
-  grep -q "ALL POSTCHECK CHECKS PASSED (expect=$expect)" "$out" || { rm -f "$out"; die 1 "postcheck did not report success. See $LOG"; }
-  local now; now="$(baseline_of "$out")"; rm -f "$out"
+  POSTCHECK_BASELINE=""
+  run_psql "postcheck $expect" -v expect="$expect" -f "$HERE/postcheck.sql" | tee "$out" || return 1
+  grep -q "ALL POSTCHECK CHECKS PASSED (expect=$expect)" "$out" || return 1
+  POSTCHECK_BASELINE="$(baseline_of "$out")"
+}
+
+postcheck() {
+  local expect="$1" now
+  postcheck_passes "$expect" || die 1 "POSTCHECK FAILED (expect=$expect). See $LOG"
+  now="$POSTCHECK_BASELINE"
   if [ -s "$BASELINE_FILE" ]; then
     if [ "$now" != "$(cat "$BASELINE_FILE")" ]; then
       echo "baseline now:      $now" | tee -a "$LOG"
@@ -162,9 +288,33 @@ confirm() {
 
 echo "migrate-005 $STEP: host=$HOST database=$DBNAME role=$APP_ROLE synthetic=$SYNTHETIC log=$LOG" | tee -a "$LOG"
 
+reconcile() {
+  local state
+  run_psql "reconcile guard" -f "$HERE/reconcile.sql" ||
+    die 1 "RECONCILE NOT POSSIBLE YET (open migration session, or no connection). State still UNKNOWN; marker kept. See $LOG"
+  if postcheck_passes applied; then
+    state=applied
+  elif postcheck_passes rolledback; then
+    state=absent
+  else
+    die 1 "STATE UNKNOWN: 005 is neither fully applied nor fully absent, or a check could not run. Marker kept; change nothing and investigate. See $LOG"
+  fi
+  if [ -s "$BASELINE_FILE" ] && [ "$POSTCHECK_BASELINE" != "$(cat "$BASELINE_FILE")" ]; then
+    echo "note: baseline differs from the last preflight (application writes also change it)" | tee -a "$LOG"
+  fi
+  marker_clear
+  if [ "$state" = applied ]; then
+    echo "RECONCILED: migration 005 is APPLIED and validated. Marker cleared." | tee -a "$LOG"
+  else
+    echo "RECONCILED: migration 005 is ABSENT (validated rolled-back state). Marker cleared." | tee -a "$LOG"
+  fi
+}
+
 case "$STEP" in
   preflight)
     preflight ;;
+  reconcile)
+    reconcile ;;
   postcheck-applied)
     postcheck applied ;;
   postcheck-rolledback)
@@ -172,14 +322,20 @@ case "$STEP" in
   apply)
     preflight
     confirm "APPLY migration 005"
-    run_psql apply -v check_004=1 -f "$HERE/session-guard.sql" -f "$MIGRATION" \
-      || die 1 "APPLY FAILED. The migration runs in one transaction, so nothing was applied. Run postcheck-rolledback to confirm. See $LOG"
-    postcheck applied
+    marker_set apply
+    # One transaction, but a failure (above all a lost connection, which can
+    # happen during COMMIT) does not prove it was rolled back.
+    run_psql apply -v check_004=1 -f "$HERE/session-guard.sql" -f "$MIGRATION" ||
+      unknown "the apply step did not finish successfully."
+    ( postcheck applied ) || unknown "the apply ran but its post-check did not pass."
+    marker_clear
     echo "MIGRATION 005 APPLIED AND VALIDATED" | tee -a "$LOG" ;;
   rollback)
     confirm "ROLL BACK migration 005"
-    run_psql rollback -f "$HERE/session-guard.sql" -f "$ROLLBACK" \
-      || die 1 "ROLLBACK FAILED. It runs in one transaction, so nothing was dropped. Run postcheck-applied to confirm. See $LOG"
-    postcheck rolledback
+    marker_set rollback
+    run_psql rollback -f "$HERE/session-guard.sql" -f "$ROLLBACK" ||
+      unknown "the rollback step did not finish successfully."
+    ( postcheck rolledback ) || unknown "the rollback ran but its post-check did not pass."
+    marker_clear
     echo "MIGRATION 005 ROLLED BACK AND VALIDATED" | tee -a "$LOG" ;;
 esac

@@ -33,6 +33,7 @@ function fakePsqlDir() {
     [
       '#!/bin/bash',
       `echo "$*" >> ${JSON.stringify(calls)}`,
+      `env | sed 's/^/ENV /' >> ${JSON.stringify(calls + '.env')}`,
       'mode="$(cat ' + JSON.stringify(path.join(dir, 'mode')) + ' 2>/dev/null)"',
       'case "$mode" in',
       '  pass) echo "NOTICE:  ALL PREFLIGHT CHECKS PASSED"; echo "BASELINE|users=1"; exit 0 ;;',
@@ -46,18 +47,23 @@ function fakePsqlDir() {
   return { dir, calls, setMode: (m) => fs.writeFileSync(path.join(dir, 'mode'), m) };
 }
 
-function runDriver(args, input, fake) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-cwd-'));
+// Each run gets its own HOME (the driver keeps its outcome markers there) and
+// TMPDIR (its private credential directory), unless a test passes them to
+// share state between runs.
+function runDriver(args, input, fake, opts = {}) {
+  const cwd = opts.cwd || fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-cwd-'));
+  const home = opts.home || fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-home-'));
+  const tmp = opts.tmp || fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-tmp-'));
   const res = spawnSync('bash', [DRIVER, ...args], {
     cwd,
     input,
     encoding: 'utf8',
-    env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: os.tmpdir() },
+    env: { PATH: `${fake.dir}:${process.env.PATH}`, HOME: home, TMPDIR: tmp },
     timeout: 30000,
   });
   const logs = fs.readdirSync(cwd).filter((f) => f.startsWith('migration-005-'));
   const calls = fs.existsSync(fake.calls) ? fs.readFileSync(fake.calls, 'utf8') : '';
-  return { status: res.status, out: `${res.stdout}${res.stderr}`, logs, calls, cwd };
+  return { status: res.status, out: `${res.stdout}${res.stderr}`, logs, calls, cwd, home, tmp };
 }
 
 const SYNTH = 'postgresql://ww_synth_app@127.0.0.1:5432/ww_synth_x?sslmode=disable\n';
@@ -184,8 +190,9 @@ describe('migrate-005.sh propagates psql results', () => {
     const fake = fakePsqlDir();
     fake.setMode('pass');
     const r = runDriver(['apply', ...ROLE, '--synthetic'], `${SYNTH}127.0.0.1\n`, fake);
-    // The fake prints no postcheck success line, so the run ends at the post-check.
-    expect(r.status).toBe(1);
+    // The fake prints no postcheck success line, so the run ends at the
+    // post-check, after the migration ran: the outcome is unknown (exit 3).
+    expect(r.status).toBe(3);
     expect(r.calls).toMatch(
       /-v check_004=1 -f \S*session-guard\.sql -f \S*migrations\/005_email_verification\.sql/
     );
@@ -310,5 +317,257 @@ describe('app-db-role.js', () => {
     expect(await main({ env: {}, loadPool, out: (l) => lines.push(l) })).toBe(2);
     expect(loadPool).not.toHaveBeenCalled();
     expect(Buffer.from(lines.join('')).length).toBeGreaterThan(0);
+  });
+});
+
+// Every file under dir, recursively, with its contents.
+function filesUnder(dir) {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...filesUnder(f));
+    else out.push([f, fs.readFileSync(f, 'utf8')]);
+  }
+  return out;
+}
+
+// A fake psql that also captures the password file it was given, if any.
+function capturingPsqlDir() {
+  const fake = fakePsqlDir();
+  const real = path.join(fake.dir, 'psql');
+  fs.renameSync(real, path.join(fake.dir, 'psql-inner'));
+  fs.writeFileSync(
+    real,
+    [
+      '#!/bin/bash',
+      'if [ -n "${PGPASSFILE:-}" ]; then',
+      `  { stat -f '%Lp' "$PGPASSFILE" 2>/dev/null || stat -c '%a' "$PGPASSFILE"; } >> ${JSON.stringify(path.join(fake.dir, 'passfile.mode'))}`,
+      `  cat "$PGPASSFILE" >> ${JSON.stringify(path.join(fake.dir, 'passfile.seen'))}`,
+      `  echo "$PGPASSFILE" >> ${JSON.stringify(path.join(fake.dir, 'passfile.path'))}`,
+      'fi',
+      `exec ${JSON.stringify(path.join(fake.dir, 'psql-inner'))} "$@"`,
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  const read = (f) => (fs.existsSync(path.join(fake.dir, f)) ? fs.readFileSync(path.join(fake.dir, f), 'utf8') : '');
+  return { ...fake, read };
+}
+
+describe('F40 migrate-005.sh keeps the password out of arguments, environments and logs', () => {
+  const SECRET = 'S3cr3t-F40';
+  const PW_URL = `postgresql://ww_synth_app:p%40ss%3Aw%5Cd-${SECRET}@127.0.0.1:5432/ww_synth_x?sslmode=disable\n`;
+
+  it.each(['pass', 'fail-after-success-text'])('psql mode %s: password only in a private 0600 file, removed afterwards', (mode) => {
+    const fake = capturingPsqlDir();
+    fake.setMode(mode);
+    const r = runDriver(['preflight', ...ROLE, '--synthetic'], PW_URL, fake);
+    expect(r.status).toBe(mode === 'pass' ? 0 : 1);
+    // psql was called with the URL minus its password.
+    expect(r.calls).toContain('postgresql://ww_synth_app@127.0.0.1:5432/ww_synth_x?sslmode=disable -X ');
+    expect(r.calls).not.toContain(SECRET);
+    // The password, decoded and escaped for the password file format.
+    expect(fake.read('passfile.seen')).toBe(`*:*:*:*:p@ss\\:w\\\\d-${SECRET}\n`);
+    expect(fake.read('passfile.mode').trim()).toBe('600');
+    // psql's environment holds only the file's path.
+    const env = fake.read('calls.txt.env');
+    expect(env).toMatch(/^ENV PGPASSFILE=/m);
+    expect(env).not.toContain(SECRET);
+    expect(env).not.toMatch(/^ENV PGPASSWORD=/m);
+    // Nothing persistent holds it: output, logs, baseline, HOME, TMPDIR.
+    expect(r.out).not.toContain(SECRET);
+    for (const dir of [r.cwd, r.home, r.tmp]) {
+      for (const [f, text] of filesUnder(dir)) expect(text, f).not.toContain(SECRET);
+    }
+    // The private directory is gone.
+    const used = fake.read('passfile.path').trim().split('\n')[0];
+    expect(used.startsWith(r.tmp)).toBe(true);
+    expect(fs.existsSync(path.dirname(used))).toBe(false);
+  });
+
+  it('without a password in the URL, no password file is used', () => {
+    const fake = capturingPsqlDir();
+    fake.setMode('pass');
+    const r = runDriver(['preflight', ...ROLE, '--synthetic'], SYNTH, fake);
+    expect(r.status).toBe(0);
+    expect(fake.read('calls.txt.env')).not.toMatch(/^ENV PGPASSFILE=/m);
+    expect(fs.readdirSync(r.tmp)).toEqual([]);
+  });
+
+  const refused = [
+    ['host override', 'sslmode=disable&host=ep-a.example.invalid'],
+    ['hostaddr override', 'hostaddr=10.0.0.1'],
+    ['port override', 'port=6543'],
+    ['dbname override', 'dbname=neondb'],
+    ['user override', 'user=someone'],
+    ['password in the query', `password=${SECRET}`],
+    ['passfile in the query', 'passfile=/tmp/x'],
+    ['service in the query', 'service=prod'],
+    ['options in the query', 'options=-csearch_path%3Dx'],
+    ['sslpassword in the query', `sslpassword=${SECRET}`],
+    ['an unknown parameter', 'target_session_attrs=any'],
+  ];
+  it.each(refused)('refuses %s before connecting', (_n, query) => {
+    const fake = fakePsqlDir();
+    const r = runDriver(
+      ['preflight', ...ROLE, '--synthetic'],
+      `postgresql://ww_synth_app@127.0.0.1:5432/ww_synth_x?${query}\n`,
+      fake
+    );
+    expect(r.status).toBe(2);
+    expect(r.calls).toBe('');
+    expect(r.out).toContain('is not allowed');
+    expect(r.out).not.toContain(SECRET);
+  });
+
+  it('refuses a multi-host URL', () => {
+    const fake = fakePsqlDir();
+    const r = runDriver(['preflight', ...ROLE], 'postgresql://ww_synth_app@ep-a.example.invalid,ep-b.example.invalid/neondb?sslmode=require\n', fake);
+    expect(r.status).toBe(2);
+    expect(r.calls).toBe('');
+  });
+
+  it.each([
+    ['a truncated escape', 'pw%4'],
+    ['a non-hex escape', 'pw%zz'],
+    ['an encoded line feed', 'pw%0Ax'],
+    ['an encoded NUL', 'pw%00x'],
+  ])('refuses a password with %s, without echoing it', (_n, pw) => {
+    const fake = fakePsqlDir();
+    const r = runDriver(['preflight', ...ROLE, '--synthetic'], `postgresql://ww_synth_app:${pw}${SECRET}@127.0.0.1/ww_synth_x\n`, fake);
+    expect(r.status).toBe(2);
+    expect(r.calls).toBe('');
+    expect(r.out).not.toContain(SECRET);
+    expect(fs.readdirSync(r.tmp)).toEqual([]);
+  });
+});
+
+// A fake psql whose answer depends on which file it is asked to run.
+// STATE keys: apply (ok|lost), applied (pass|fail), absent (pass|fail),
+// guard (pass|fail).
+function statefulPsqlDir(state) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-fake-psql-'));
+  const calls = path.join(dir, 'calls.txt');
+  const stateFile = path.join(dir, 'state');
+  const set = (st) => fs.writeFileSync(stateFile, Object.entries(st).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
+  set(state);
+  fs.writeFileSync(
+    path.join(dir, 'psql'),
+    [
+      '#!/bin/bash',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `. ${JSON.stringify(stateFile)}`,
+      'case "$*" in',
+      '  *reconcile.sql*) [ "$guard" = pass ] && { echo "NOTICE:  NO OPEN MIGRATION-005 SESSIONS"; exit 0; }; echo "ERROR:  RECONCILE NOT POSSIBLE YET"; exit 3 ;;',
+      '  *expect=applied*postcheck.sql*) [ "$applied" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=applied)"; echo "BASELINE|users=1"; exit 0; }; exit 3 ;;',
+      '  *expect=rolledback*postcheck.sql*) [ "$absent" = pass ] && { echo "NOTICE:  ALL POSTCHECK CHECKS PASSED (expect=rolledback)"; echo "BASELINE|users=1"; exit 0; }; exit 3 ;;',
+      '  *preflight.sql*) echo "NOTICE:  ALL PREFLIGHT CHECKS PASSED"; echo "BASELINE|users=1"; exit 0 ;;',
+      '  *005_email_verification.rollback.sql* | *005_email_verification.sql*)',
+      '    [ "$apply" = ok ] && exit 0',
+      '    echo "psql: error: server closed the connection unexpectedly" >&2; exit 2 ;;',
+      'esac',
+      'exit 99',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  return { dir, calls, set };
+}
+const callsOf = (fake) => (fs.existsSync(fake.calls) ? fs.readFileSync(fake.calls, 'utf8').trim().split('\n').filter(Boolean) : []);
+
+describe('F41 migrate-005.sh never reports an unknown outcome as a rollback', () => {
+  const APPLY_INPUT = `${SYNTH}127.0.0.1\n`;
+
+  it('a lost connection during apply is OUTCOME UNKNOWN (exit 3), not retried, and blocks further changes', () => {
+    const fake = statefulPsqlDir({ apply: 'lost', applied: 'fail', absent: 'pass', guard: 'pass' });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-home-'));
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-cwd-'));
+    const r = runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home, cwd });
+    expect(r.status).toBe(3);
+    expect(r.out).toContain('OUTCOME UNKNOWN');
+    expect(r.out).toContain('reconcile');
+    expect(r.out).not.toMatch(/nothing was applied|nothing was dropped/i);
+    expect(callsOf(fake).filter((c) => c.includes('005_email_verification.sql'))).toHaveLength(1);
+    const markers = fs.readdirSync(path.join(home, '.wanderwise-migration-005'));
+    expect(markers).toEqual(['outcome-unknown-127.0.0.1-ww_synth_x']);
+
+    // apply and rollback are refused before connecting.
+    for (const step of ['apply', 'rollback']) {
+      const before = callsOf(fake).length;
+      const again = runDriver([step, ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home, cwd });
+      expect(again.status).toBe(2);
+      expect(again.out).toContain('REFUSED');
+      expect(callsOf(fake).length).toBe(before);
+    }
+    // Read-only steps still run.
+    expect(runDriver(['preflight', ...ROLE, '--synthetic'], SYNTH, fake, { home, cwd }).status).toBe(0);
+  });
+
+  it.each([
+    ['an open migration session', { guard: 'fail', applied: 'fail', absent: 'pass' }, 'RECONCILE NOT POSSIBLE YET'],
+    ['a partial state', { guard: 'pass', applied: 'fail', absent: 'fail' }, 'STATE UNKNOWN'],
+  ])('reconcile with %s keeps the marker and exits 1', (_n, st, msg) => {
+    const fake = statefulPsqlDir({ apply: 'lost', ...st });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-home-'));
+    expect(runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home }).status).toBe(3);
+    const r = runDriver(['reconcile', ...ROLE, '--synthetic'], SYNTH, fake, { home });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(msg);
+    expect(fs.readdirSync(path.join(home, '.wanderwise-migration-005'))).toHaveLength(1);
+    expect(callsOf(fake).filter((c) => /005_email_verification(\.rollback)?\.sql/.test(c))).toHaveLength(1);
+  });
+
+  it.each([
+    ['absent', { applied: 'fail', absent: 'pass' }, 'ABSENT'],
+    ['applied', { applied: 'pass', absent: 'fail' }, 'APPLIED'],
+  ])('reconcile that finds 005 %s clears the marker; only then may a change run', (_n, st, word) => {
+    const fake = statefulPsqlDir({ apply: 'lost', guard: 'pass', ...st });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-home-'));
+    expect(runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home }).status).toBe(3);
+    const before = callsOf(fake).length;
+    const r = runDriver(['reconcile', ...ROLE, '--synthetic'], SYNTH, fake, { home });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain(`RECONCILED: migration 005 is ${word}`);
+    expect(fs.readdirSync(path.join(home, '.wanderwise-migration-005'))).toEqual([]);
+    // reconcile ran only read-only files.
+    const reconcileCalls = callsOf(fake).slice(before);
+    expect(reconcileCalls[0]).toContain('reconcile.sql');
+    expect(reconcileCalls.join('\n')).not.toMatch(/005_email_verification(\.rollback)?\.sql|session-guard/);
+    fake.set({ apply: 'ok', applied: 'pass', absent: 'pass', guard: 'pass' });
+    expect(runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home }).status).toBe(0);
+  });
+
+  it('apply that ran but failed its post-check is OUTCOME UNKNOWN and keeps the marker', () => {
+    const fake = statefulPsqlDir({ apply: 'ok', applied: 'fail', absent: 'fail', guard: 'pass' });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-driver-home-'));
+    const r = runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake, { home });
+    expect(r.status).toBe(3);
+    expect(r.out).toContain('POSTCHECK FAILED');
+    expect(r.out).toContain('OUTCOME UNKNOWN');
+    expect(fs.readdirSync(path.join(home, '.wanderwise-migration-005'))).toHaveLength(1);
+  });
+
+  it('a lost connection during rollback is OUTCOME UNKNOWN too', () => {
+    const fake = statefulPsqlDir({ apply: 'lost', applied: 'pass', absent: 'fail', guard: 'pass' });
+    const r = runDriver(['rollback', ...ROLE, '--synthetic'], APPLY_INPUT, fake);
+    expect(r.status).toBe(3);
+    expect(r.out).toContain('OUTCOME UNKNOWN');
+    expect(r.out).not.toMatch(/nothing was dropped/i);
+  });
+
+  it('a validated apply leaves no marker', () => {
+    const fake = statefulPsqlDir({ apply: 'ok', applied: 'pass', absent: 'fail', guard: 'pass' });
+    const r = runDriver(['apply', ...ROLE, '--synthetic'], APPLY_INPUT, fake);
+    expect(r.status).toBe(0);
+    expect(r.out).toContain('MIGRATION 005 APPLIED AND VALIDATED');
+    expect(fs.readdirSync(path.join(r.home, '.wanderwise-migration-005'))).toEqual([]);
+  });
+
+  it('the driver has no retry loop and no guaranteed-rollback claim', () => {
+    const src = fs.readFileSync(DRIVER, 'utf8');
+    expect(src).not.toMatch(/nothing was applied|nothing was dropped/i);
+    const code = src.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    expect(code.match(/run_psql apply /g)).toHaveLength(1);
+    expect(code.match(/run_psql rollback /g)).toHaveLength(1);
+    expect(code).not.toMatch(/^\s*(while|until|for)\b[^\n]*\n(?:[^\n]*\n){0,6}?[^\n]*run_psql (apply|rollback)/m);
+    expect(fs.readFileSync(path.join(TOOLS, 'reconcile.sql'), 'utf8')).toMatch(/BEGIN READ ONLY;[\s\S]*ROLLBACK;\s*$/);
   });
 });

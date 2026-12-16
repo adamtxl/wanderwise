@@ -1,8 +1,11 @@
 # Migration 005 runbook (WW-02B.2)
 
 Owner-run procedure for applying `migrations/005_email_verification.sql` to
-the Neon development and production branches. Nothing here runs from CI or a
-deploy. Production execution is separately authorized.
+production. Nothing here runs from CI or a deploy, and nothing here
+authorizes anything: every step marked **AUTH-n** needs its own explicit
+authorization, given at the time, naming the action and its target
+(section 4). Planning assumes the Neon Free plan: about **6 hours** of
+restore history and no snapshots. That window is not a backup.
 
 Tools: `scripts/migration-005/`.
 
@@ -13,6 +16,7 @@ Tools: `scripts/migration-005/`.
 | `preflight.sql`, `postcheck.sql` | Read-only checks (READ ONLY transaction, rolled back)                                   |
 | `session-guard.sql`              | Timeouts and role check, run in the same session right before the migration or rollback |
 | `synthetic-guard.sql`            | Used only with `--synthetic` (rehearsals on local `ww_synth_` databases)                |
+| `reconcile.sql`                  | Read-only: refuses to classify while an earlier migration session is still open          |
 
 ## 1. What 005 changes, and what the feature flag does not control
 
@@ -48,7 +52,7 @@ email_verification_tokens`, even with the flag off.
   `email_verification_tokens`.** Preflight check 10 stops the run if such a
   role exists.
 - **Flag off is not an emergency stop for the trigger.** If the trigger is
-  the problem, the remedy is the rollback (section 6), not the flag.
+  the problem, the remedy is the rollback (section 7), not the flag.
 
 With the flag off, the tokens table is empty, so the trigger deletes nothing;
 it only has to be allowed to run.
@@ -56,7 +60,8 @@ it only has to be allowed to run.
 ## 2. Safeguards built into the driver
 
 - `set -euo pipefail`. Every psql run is `psql -X -v ON_ERROR_STOP=1` with
-  only `PATH` and `HOME` passed on (no `PG*` variables, no `~/.psqlrc`).
+  only `PATH`, `HOME` and (when the URL has a password) `PGPASSFILE` passed
+  on (no other `PG*` variables, no `~/.psqlrc`).
   Output goes to the terminal and to a log file through `tee`; with
   `pipefail`, a failed psql fails the step even when output is being
   captured.
@@ -72,12 +77,25 @@ it only has to be allowed to run.
 - **The connection URL** is read from standard input (hidden at a terminal).
   It is never taken from arguments, the environment or a file, and never
   printed. The driver refuses before connecting (exit 2) if:
-  - the host contains `-pooler`;
+  - the host contains `-pooler`, or the URL names more than one host;
   - the URL is not `postgresql://`;
   - the URL's user is not `--app-role`;
   - the target is loopback without `--synthetic`, or remote with it;
   - for a non-synthetic target, `sslmode` is not `require`, `verify-ca` or
-    `verify-full`.
+    `verify-full`;
+  - the query string has any parameter other than `sslmode`, `sslrootcert`,
+    `channel_binding`, `connect_timeout` or `application_name` (a `host`,
+    `port`, `dbname`, `user`, `password`, `passfile`, `service` or `options`
+    parameter would override what was checked);
+  - the password has a malformed percent escape, or encodes NUL, CR or LF.
+- **The password never reaches an argument, an environment or the log.**
+  The driver removes it from the URL before psql runs: psql's argument is the
+  URL without it. The decoded password goes into a one-line password file
+  (mode 0600) in a private directory (mode 0700) under `$TMPDIR`, created
+  for the run and removed when the driver exits, also after a failure or an
+  interrupt. Only the file's path is in psql's environment (`PGPASSFILE`).
+  A `kill -9` of the driver would leave that directory behind; remove
+  `$TMPDIR/ww-migrate-005.*` if that ever happens.
 - **The reviewed files are pinned.** The driver refuses if either 005 file's
   SHA-256 differs from the reviewed version:
 
@@ -100,9 +118,28 @@ it only has to be allowed to run.
   `migration-005-baseline-<host>-<database>.txt` in the working directory.
 - **Typed confirmation.** `apply` and `rollback` require typing the database
   host before changing anything.
+- **An unvalidated change is an unknown outcome, never a presumed
+  rollback.** Right before `apply` or `rollback` starts its transaction, the
+  driver records an outcome marker for the target
+  (`~/.wanderwise-migration-005/outcome-unknown-<host>-<database>`; host,
+  database, step, time and log name only). Only a validated finish removes
+  it. If psql fails for any reason, including a lost connection (which can
+  happen during `COMMIT`), or the post-check does not pass, the driver exits
+  **3, OUTCOME UNKNOWN**, keeps the marker, and refuses any further `apply`
+  or `rollback` on that target (exit 2, before connecting) until
+  `reconcile` has run.
+- **`reconcile` is read only.** It first refuses (and keeps the marker)
+  while any other `ww-migration-005-*` session is open on the database or
+  any other transaction of the role is older than 30 seconds, because the
+  earlier session may still commit. Then it classifies 005 with the
+  post-check: **APPLIED** (every applied check passes), **ABSENT** (every
+  rolled-back check passes), or **UNKNOWN** (neither, or a check could not
+  run; marker kept). Only APPLIED or ABSENT clears the marker.
+- **No retries.** The driver runs each step once and never retries.
 
-Exit codes: 0 success; 1 a check, psql step or confirmation failed; 2 refused
-before connecting.
+Exit codes: 0 success; 1 a check, psql step or confirmation failed before
+any change was attempted (and for `reconcile`: state not established); 2
+refused before connecting; 3 OUTCOME UNKNOWN (run `reconcile`).
 
 ## 3. Establish the application's effective role (read only)
 
@@ -131,7 +168,7 @@ application actually connects as, and pass it to every driver step as
    (exit 1 prints `database query failed`, exit 2 means `DATABASE_URL` is not
    set in that environment). The script ships in the image from the
    WW-02B.2 deploy onward. Earlier releases do not have it, so deploy the
-   code before running this procedure (section 7).
+   code before running this procedure (section 8).
 
 3. Require, and record in your notes:
    - `ok` is `true`;
@@ -146,8 +183,8 @@ application actually connects as, and pass it to every driver step as
    NOW" lists the roles with open sessions. The application's role should
    appear there.
 
-For the development branch, run `app-db-role.js` with that branch's URL in
-`DATABASE_URL` on your own machine, from a directory without `.env`:
+For a rehearsal target (section 5), run `app-db-role.js` with that target's
+URL in `DATABASE_URL` on your own machine, from a directory without `.env`:
 
 ```sh
 read -rs DEV_URL
@@ -155,107 +192,133 @@ env -i PATH="$PATH" HOME="$HOME" DATABASE_URL="$DEV_URL" node scripts/migration-
 unset DEV_URL
 ```
 
-## 4. Development procedure
+## 4. Authorization gates
 
-Recommended target: a **new Neon branch created from production** for this
-purpose (for example `rehearsal-005-YYYYMMDD`), deleted afterwards. It has
-production's schema, roles and ownership, and nothing depends on it. The
-existing `dev` branch is treated as read-only; applying 005 there needs your
-explicit decision.
+Each gate is a separate decision. Nothing in this runbook grants one.
 
-From the repository root, at the reviewed commit, in a scratch working
-directory for the logs (for example `mkdir -p ~/ww-005 && cd ~/ww-005`),
-with `R=<path to repo>`:
+| Gate   | Action                                                                                         | Touches                                  |
+| ------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| AUTH-1 | Independent logical backup of production (`pg_dump`, read only)                                | Production read                          |
+| AUTH-2 | Restore drill: restore that backup into a disposable local `ww_synth_` database and verify it  | Local only                               |
+| AUTH-3 | Rehearse 005 on an isolated target (section 5)                                                 | Local restored copy, or a new Neon branch |
+| AUTH-4 | Create the pre-005 restore point (Neon branch of production at Head)                           | Neon provisioning                        |
+| AUTH-5 | Apply 005 to production, one run                                                               | Production write                         |
+| AUTH-6 | Only if needed: `rollback` on production                                                       | Production write                         |
+| AUTH-7 | Only if needed: restore production data from the restore point or the backup                   | Production write; loses later writes     |
 
-1. Create the branch in the Neon console (parent: production, "Head").
-2. Establish the role (section 3, development form). Expect the same role
-   production uses.
-3. `bash $R/scripts/migration-005/migrate-005.sh preflight --app-role <role>`
-   and paste the direct URL. Expect every check `PASS`. Check 9 should
-   report the 005 objects absent.
-4. `... migrate-005.sh apply --app-role <role>`: paste the URL, then type
-   the host. Expect `MIGRATION 005 APPLIED AND VALIDATED`.
-5. `... apply` again. Expect the same result (re-run safety).
-6. `... rollback`. Expect `MIGRATION 005 ROLLED BACK AND VALIDATED`.
-7. `... apply` once more, and expect it to pass.
-8. Optional: run the app locally against this branch with the flag unset,
-   and change a test account's profile email. This exercises the 004 and 005
-   triggers under the app role.
-9. Keep the logs. Delete the rehearsal branch.
+Reading the application's role (section 3) uses `fly ssh` against
+production and is part of the authorization for AUTH-5.
 
-If any step fails, do not continue to production.
+## 5. Rehearsal (AUTH-3)
 
-## 5. Production procedure
+Recommended target: the **restored local copy from AUTH-2**, as a marked
+loopback `ww_synth_` database, with `--synthetic`. It needs no Neon
+provisioning. Its roles and ownership are local, not Neon's; the driver's
+role checks still run against the local role that owns the restored objects.
+The Neon `dev` branch is archived and stays so. A temporary Neon branch of
+production gives Neon-identical roles, but creating it is provisioning and
+must be named in the AUTH-3 authorization (delete it afterwards only with
+your approval).
 
-Prerequisites:
+From a scratch working directory (`mkdir -p ~/ww-005 && cd ~/ww-005`), with
+`R=<path to the reviewed checkout>`:
 
-- the development procedure passed;
-- WW-02B.2 is deployed and its smoke check passed;
-- you have authorized the production run.
+1. `bash $R/scripts/migration-005/migrate-005.sh preflight --app-role <role> --synthetic`.
+   Every check `PASS`; check 9 reports the 005 objects absent.
+2. `... apply`: paste the URL, type the host. Expect
+   `MIGRATION 005 APPLIED AND VALIDATED`.
+3. `... apply` again. Same result (re-run safety).
+4. `... rollback`. Expect `MIGRATION 005 ROLLED BACK AND VALIDATED`.
+5. `... apply` once more; it must pass.
+6. Unknown-outcome drill: in a second session hold
+   `LOCK TABLE "user" IN EXCLUSIVE MODE` in an open transaction, start
+   `... rollback`, and terminate its backend while it waits
+   (`pg_terminate_backend`). Expect exit 3 and `OUTCOME UNKNOWN`; then
+   `apply` and `rollback` must be refused; release the lock; `reconcile`
+   must report APPLIED (the rollback never committed) and clear the marker.
+7. Optional: run the app locally against this copy with the flag unset and
+   change a test account's profile email (exercises both triggers).
+8. Keep the logs.
 
-Do it in a quiet period, in a scratch working directory.
+Any failure: stop; do not go on to production.
 
-1. **Flag off.** `fly secrets list -a wanderwise-at` should not list
-   `EMAIL_VERIFICATION_ENABLED`. If it is listed, confirm it is not `true`:
-   `fly ssh console -a wanderwise-at -C 'printenv EMAIL_VERIFICATION_ENABLED'`.
-2. **Application role.** Run section 3. Note `app_role`.
-3. **Restore point.** In the Neon console, create a branch from production
-   at "Head" named `pre-005-YYYYMMDD-HHMM`. Keep it until you have decided
-   005 will never be rolled back, and for at least 14 days.
-4. **Verify the restore point.** Run the preflight against the
-   **restore-point branch's** direct URL (same role), then against
-   **production's**. In each case:
+## 6. Production procedure (AUTH-5)
 
-   ```sh
-   bash $R/scripts/migration-005/migrate-005.sh preflight --app-role <role>
-   ```
+### 6.1 Preconditions (all must hold; record the evidence)
 
-   Both must pass. Their `BASELINE|...` lines (in the two baseline files)
-   must be identical, allowing for activity in between; if they differ, run
-   both again. This proves the restore point holds the same users, emails
-   and verification state. Also confirm the project's history retention
-   covers the next 24 hours.
+| #   | Precondition |
+| --- | ------------ |
+| P1  | WW-02B.2 is deployed with email verification disabled and its deploy smoke check passed (health v2 fresh `/readyz`). This ships `app-db-role.js` and the flag checker. |
+| P2  | The **effective** flag is disabled on every machine: `bash $R/scripts/email-verification-flag-state.sh runtime` and `... probe` both print `RESULT: DISABLED on every machine.` and exit 0. Exit 1 (enabled) or 3 (unknown) is a stop. A secret name listing alone is not enough (`docs/email-verification.md`, "Effective flag check"). |
+| P3  | The application's effective role is established (section 3). Expected: `neondb_owner`. |
+| P4  | **Independent backup and restore drill (AUTH-1, AUTH-2)**, the same day: a `pg_dump` of production, its SHA-256 recorded, stored off this Mac; restored into a disposable local database; the WP-02A preflight run against the restored copy matches the WP-02B structural sections, with plausible row counts. |
+| P5  | The rehearsal (section 5) passed, including the unknown-outcome drill. |
+| P6  | **Restore point (AUTH-4)** created and verified: `preflight` against the restore-point branch and against production both pass with identical `BASELINE\|...` lines (allowing for activity in between; if they differ, run both again). Keep it at least 14 days and until you decide 005 will never be rolled back. |
+| P7  | **Time window:** you can apply, post-check and observe for at least 30 minutes **within the next 6 hours**. Do not rely on Neon history beyond that. P4 and P6 are the recovery basis; the window only helps for incidents noticed within it. |
+| P8  | A quiet period: no deploy running or queued, nobody editing profiles. |
+| P9  | Run from a checkout of the reviewed commit; the driver refuses changed 005 files. |
+| P10 | The URL is production's **direct** host with `sslmode=verify-full&sslrootcert=system`. |
+| P11 | No outcome marker exists for the target (`ls ~/.wanderwise-migration-005/`). |
 
-5. **Apply.**
+### 6.2 Stop conditions
 
-   ```sh
-   bash $R/scripts/migration-005/migrate-005.sh apply --app-role <role>
-   ```
+Stop, record, and change nothing further if:
 
-   Paste production's direct URL and type its host. The driver:
-   - repeats the preflight;
-   - runs the session guard and the migration in one session;
-   - runs the post-check and compares the baseline.
+1. any precondition is unmet or cannot be verified;
+2. the driver exits 2 (refused before connecting);
+3. any TLS or certificate error (never weaken `sslmode`);
+4. preflight prints any `FAIL n.` line or no `ALL PREFLIGHT CHECKS PASSED`
+   (in particular check 2, 8, 9, 10 or 11);
+5. the host you are asked to type is not the one you expect;
+6. `apply` exits anything but 0 with `MIGRATION 005 APPLIED AND VALIDATED`.
+   Exit 3 means the outcome is unknown: run only `reconcile` (section 7);
+7. a post-check `FAIL`, or `BASELINE DIFFERS` twice;
+8. after apply: a profile email change fails, the smoke or flag check fails,
+   or errors mention `email_verification_tokens`;
+9. anything unexpected that this runbook does not explain.
 
-   Success is `MIGRATION 005 APPLIED AND VALIDATED` with exit 0. Anything
-   else is a failure; see section 6.
+Retry rule: one retry only after a connection failure in a **read-only**
+step (`preflight`, a `postcheck-*`, `reconcile`). Never retry `apply` or
+`rollback`; after exit 3, `reconcile` decides what is true first.
 
-6. **After.**
-   - `curl -s https://wanderwise-at.fly.dev/healthz` should print
-     `{"status":"ok"}`. Under health contract v2 this shows the app is up
-     and passed its startup database check; it does not query the database
-     per request. Database access after the migration is shown by the
-     driver's post-check above.
-   - This should print `404`:
-     `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' https://wanderwise-at.fly.dev/api/user/email-verification/request`
-   - Optional: change your own profile email and change it back.
-7. **Record** the date, role, logs and baselines. The logs hold role names,
-   counts and a digest; no credentials or email addresses.
+### 6.3 Steps
 
-## 6. Recovery
+In a scratch working directory:
+
+1. Re-check P1 to P11. Note the time.
+2. `bash $R/scripts/migration-005/migrate-005.sh preflight --app-role <role>`
+   against production. Expect `ALL PREFLIGHT CHECKS PASSED`; check 9 reports
+   the 005 objects absent.
+3. `... apply --app-role <role>`: paste production's direct URL and type its
+   host. Success is `MIGRATION 005 APPLIED AND VALIDATED` with exit 0.
+4. After:
+   - the driver's post-check passed and the baseline matched;
+   - `curl -s https://wanderwise-at.fly.dev/healthz` prints
+     `{"status":"ok"}` (liveness; health v2 does not query the database per
+     request; database access is shown by the post-check);
+   - `bash $R/scripts/email-verification-flag-state.sh probe` prints
+     `RESULT: DISABLED on every machine.`;
+   - optional, recommended: change your own profile email and back.
+5. Observe for 30 minutes (Fly logs: `permission denied`,
+   `email_verification_tokens`).
+6. Record the date, commit, role, logs, both baselines, the restore-point
+   name and the backup checksum. The logs hold role names, counts and a
+   digest; no credentials or email addresses.
+
+## 7. Recovery
 
 | Situation                                                                                      | Action                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Refused before connecting (exit 2)                                                             | Nothing ran. Fix the input.                                                                                                                                                                                                                                                                                                      |
+| Refused before connecting (exit 2)                                                             | Nothing ran. Fix the input. If the reason is an outcome marker, run `reconcile`.                                                                                                                                                                                                                                                 |
 | Preflight failed                                                                               | Nothing changed. The `FAIL` lines name the cause. Resolve it or stop.                                                                                                                                                                                                                                                            |
-| Apply failed: lock timeout, `Migration 005 stopped`, or any error                              | One transaction, so nothing changed. Run `postcheck-rolledback` to confirm, then retry later or stop.                                                                                                                                                                                                                            |
-| Post-check failed after a successful apply                                                     | Read the `FAIL` lines. If ownership or privileges are wrong, profile email changes are failing now: run `rollback` with the role that applied it, then `apply` with the right role. If only the baseline differs, run `postcheck-applied` again; if it still differs, compare with the restore point before doing anything else. |
-| Profile email changes fail after 005 (`permission denied for table email_verification_tokens`) | The trigger runs regardless of the flag. Run `rollback`, confirm `MIGRATION 005 ROLLED BACK AND VALIDATED`, then investigate the role.                                                                                                                                                                                           |
+| `apply` or `rollback` exited 3 (OUTCOME UNKNOWN): lock timeout, lost connection, any psql error, or a failed post-check | Do not retry. Run `reconcile` (read only). It refuses while the earlier session may still be open: wait a minute and run it again. **APPLIED**: continue with the post-apply checks (section 6.3 step 4). **ABSENT**: nothing was changed; any new attempt is a new AUTH-5. **UNKNOWN** (partial, or checks cannot run): stop and investigate with the restore point; do not run `apply` or `rollback`. |
+| Post-check failed after a successful apply (inside exit 3)                                     | After `reconcile`, read the `FAIL` lines. If ownership or privileges are wrong, profile email changes are failing now: AUTH-6 `rollback` with the role that applied it, then a new AUTH-5 with the right role. If only the baseline differs, run `postcheck-applied` again; if it still differs, compare with the restore point before doing anything else. |
+| Profile email changes fail after 005 (`permission denied for table email_verification_tokens`) | The trigger runs regardless of the flag. AUTH-6: run `rollback`, confirm `MIGRATION 005 ROLLED BACK AND VALIDATED` (exit 3 instead: `reconcile`), then investigate the role.                                                                                                                                                  |
 | Undo after the feature was enabled                                                             | Set `EMAIL_VERIFICATION_ENABLED` off and let Fly restart the machines, then run `rollback`. Outstanding links stop working; `email_verified_at` values stay.                                                                                                                                                                     |
 | Application rollback (WP-01D) to a release before WW-02B.2                                     | No database action needed. The old code ignores the 005 tables, and the trigger keeps working for it as long as the app role owns them. Application rollback never reverses migrations (`docs/rollback-runbook.md`).                                                                                                             |
-| Existing data damaged (not expected: 005 never touches existing rows)                          | Stop writes (`fly scale count 0 -a wanderwise-at`), compare with the `pre-005` branch, and restore from it in the Neon console. **A restore discards every write made after the branch point**, so use it only for real damage, never to undo 005.                                                                               |
+| Existing data damaged (not expected: 005 never touches existing rows)                          | Stop writes (`fly scale count 0 -a wanderwise-at`), compare with the `pre-005` branch, then AUTH-7. **A restore discards every write made after the branch point**, so use it only for real damage, never to undo 005. Neon history reaches back about 6 hours; beyond that only the restore point (AUTH-4) and the independent backup (AUTH-1) remain, and a `pg_dump` restore into Neon has not been rehearsed. |
 
-## 7. Rehearsal and sequencing
+## 8. Rehearsal record and sequencing
 
 The driver, the checks and every refusal above were rehearsed on disposable
 loopback `ww_synth_` databases with `--synthetic`, including negative cases:
@@ -267,16 +330,25 @@ loopback `ww_synth_` databases with `--synthetic`, including negative cases:
 - a wrong `expect` value;
 - a failed post-check;
 - baseline drift;
-- psql failures through `tee`.
+- psql failures through `tee`;
+- (2026-12-16, F40 and F41) password authentication through the private
+  password file on a disposable PostgreSQL 17 cluster with `scram-sha-256`,
+  with process sampling showing the password in no argument or environment;
+  a backend terminated mid-apply (exit 3, marker kept, `apply` and
+  `rollback` refused, `reconcile` refused while a migration session was
+  open, then ABSENT); a lock timeout (exit 3, then ABSENT); and a clean
+  apply, reconcile (APPLIED), rollback and re-apply.
 
 Driver refusals and output propagation are also covered by
 `server/__tests__/migration-005-tools.test.mjs`, which runs in CI.
 
 Order:
 
-1. Merge and deploy WW-02B.2 with the flag off. This ships
-   `app-db-role.js`, and the code does not depend on 005.
-2. Development procedure.
-3. Production procedure, separately authorized.
+1. Merge and deploy WW-02B.2 with the flag off (verified with the flag
+   checker). This ships `app-db-role.js`, and the code does not depend on
+   005.
+2. AUTH-1 and AUTH-2 (backup and restore drill), then AUTH-3 (rehearsal).
+3. AUTH-4 (restore point), then AUTH-5 (production), each separately
+   authorized.
 4. The activation checklist (`docs/email-verification.md` section 11),
    including AC-20.
