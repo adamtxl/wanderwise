@@ -92,6 +92,26 @@ BEGIN
              has_table_privilege(app_role, tokens, 'SELECT,INSERT,UPDATE,DELETE')
              AND has_table_privilege(app_role, requests, 'SELECT,INSERT,UPDATE,DELETE')
              AND has_sequence_privilege(app_role, seq, 'USAGE') END, NULL, want FROM s
+    -- F44: the actual counterpart of preflight check 10. The 005 trigger runs
+    -- as the role updating "user".email; every other non-superuser,
+    -- non-predefined role that can do so must hold schema USAGE, DELETE and
+    -- SELECT user_id on the tokens table. A NULL (unknown) answer fails.
+    UNION ALL SELECT 'every other non-superuser role that can UPDATE "user".email can run the 005 trigger',
+           CASE WHEN tokens IS NULL OR to_regclass('"user"') IS NULL THEN false ELSE
+             NOT EXISTS (SELECT 1 FROM pg_roles x
+                          WHERE x.rolname <> current_user AND NOT x.rolsuper AND x.rolname NOT LIKE 'pg\_%'
+                            AND has_column_privilege(x.oid, to_regclass('"user"'), 'email', 'UPDATE')
+                            AND (has_schema_privilege(x.oid, (SELECT c.relnamespace FROM pg_class c WHERE c.oid = tokens), 'USAGE')
+                                 AND has_table_privilege(x.oid, tokens, 'DELETE')
+                                 AND has_column_privilege(x.oid, tokens, 'user_id', 'SELECT')) IS NOT TRUE) END,
+           CASE WHEN tokens IS NOT NULL AND to_regclass('"user"') IS NOT NULL THEN
+             'cannot run the 005 trigger: ' || coalesce((SELECT string_agg(x.rolname, ',' ORDER BY x.rolname) FROM pg_roles x
+                          WHERE x.rolname <> current_user AND NOT x.rolsuper AND x.rolname NOT LIKE 'pg\_%'
+                            AND has_column_privilege(x.oid, to_regclass('"user"'), 'email', 'UPDATE')
+                            AND (has_schema_privilege(x.oid, (SELECT c.relnamespace FROM pg_class c WHERE c.oid = tokens), 'USAGE')
+                                 AND has_table_privilege(x.oid, tokens, 'DELETE')
+                                 AND has_column_privilege(x.oid, tokens, 'user_id', 'SELECT')) IS NOT TRUE), '-') END,
+           want FROM s
     UNION ALL SELECT 'expected constraints present',
            (SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint WHERE conrelid IN (tokens, requests))
              = 'email_verification_requests_pkey,email_verification_requests_user_id_fkey,email_verification_tokens_expiry,email_verification_tokens_hash_length,email_verification_tokens_pkey,email_verification_tokens_user_id_fkey',
