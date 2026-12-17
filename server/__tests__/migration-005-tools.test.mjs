@@ -250,6 +250,46 @@ describe('preflight.sql, postcheck.sql and session-guard.sql', () => {
     expect(read('postcheck.sql')).toMatch(/NOT IN \('applied', 'rolledback'\)/);
   });
 
+  // F44. Behavior is proven against real roles by CMD-PG-ROLES
+  // (migration-005-preflight-roles.pg.test.mjs); these guard the shape in CI.
+  describe('F44: check 10 and its postcheck counterpart decide by privileges, not by name or login', () => {
+    const checksBlock = (sql) => sql.slice(sql.indexOf('DO $checks$'), sql.indexOf('$checks$;'));
+
+    it('no role is exempted by name or by being unable to log in', () => {
+      for (const f of ['preflight.sql', 'postcheck.sql']) {
+        const block = checksBlock(read(f));
+        expect(block.length).toBeGreaterThan(0);
+        expect(block).not.toMatch(/neon/i);
+        expect(block).not.toMatch(/rolcanlogin/);
+      }
+    });
+
+    it('preflight check 10 needs schema USAGE, DELETE and SELECT user_id, or certain inheritance, and fails closed', () => {
+      const block = checksBlock(read('preflight.sql'));
+      expect(block).toContain("has_table_privilege(x.oid, s.tokens, 'DELETE')");
+      expect(block).toContain("has_column_privilege(x.oid, s.tokens, 'user_id', 'SELECT')");
+      expect(block).toContain("has_schema_privilege(x.oid, current_schema(), 'USAGE')");
+      expect(block).toContain("pg_has_role(x.oid, current_user, 'USAGE')");
+      // Both predefined roles together, each inherited; never just one.
+      expect(block).toMatch(
+        /pg_has_role\(x\.oid, to_regrole\('pg_read_all_data'\), 'USAGE'\)\s+AND pg_has_role\(x\.oid, to_regrole\('pg_write_all_data'\), 'USAGE'\)/
+      );
+      expect(block).toContain('u.ok IS NOT TRUE');
+      expect(block).toMatch(/SELECT 10, 'every other non-superuser role that can UPDATE "user"\.email can run the 005 trigger/);
+    });
+
+    it('postcheck checks the actual privileges of every such role, only when 005 is expected applied', () => {
+      const sql = read('postcheck.sql');
+      const i = sql.indexOf("'every other non-superuser role that can UPDATE \"user\".email can run the 005 trigger'");
+      expect(i).toBeGreaterThan(0);
+      const check = sql.slice(i, sql.indexOf('UNION ALL', i));
+      expect(check).toContain("has_table_privilege(x.oid, tokens, 'DELETE')");
+      expect(check).toContain("has_column_privilege(x.oid, tokens, 'user_id', 'SELECT')");
+      expect(check).toContain('IS NOT TRUE');
+      expect(check).toMatch(/want FROM s\s*$/);
+    });
+  });
+
   it('session-guard.sql keeps bounded lock and statement timeouts and checks the role', () => {
     const sql = read('session-guard.sql');
     expect(sql).toContain("SET lock_timeout = '5s';");

@@ -48,9 +48,20 @@ consequences:
 - **The app role must own, or be granted, the new tables.** Otherwise
   profile email changes fail with `permission denied for table
 email_verification_tokens`, even with the flag off.
-- **Any other role that updates emails needs `SELECT` and `DELETE` on
-  `email_verification_tokens`.** Preflight check 10 stops the run if such a
-  role exists.
+- **Any other role that updates emails needs `USAGE` on the schema,
+  `DELETE` on `email_verification_tokens` and `SELECT` on its `user_id`.**
+  Preflight check 10 (revised for F44) decides by privileges, not by name or
+  login. Superusers and predefined `pg_*` roles are skipped, and the
+  migration role becomes the tables' owner. Before 005, every other role
+  that can `UPDATE "user".email` passes only if it is certain to hold those
+  privileges on the new tables: it inherits the migration role, or it
+  inherits **both** `pg_read_all_data` and `pg_write_all_data` (each
+  `pg_has_role ... USAGE`), and it has `USAGE` on the schema the tables are
+  created in. On Neon, `neon_superuser` (no login, not a superuser) passes
+  this way. Once 005 exists, the role's actual privileges on the table
+  decide. Anything else, including an unknown answer, stops the run; a role
+  that cannot log in is not exempt. The post-check (`expect=applied`)
+  re-checks every such role's actual privileges.
 - **Flag off is not an emergency stop for the trigger.** If the trigger is
   the problem, the remedy is the rollback (section 7), not the flag.
 
@@ -369,6 +380,18 @@ loopback `ww_synth_` databases with `--synthetic`, including negative cases:
   `rollback` refused, `reconcile` refused while a migration session was
   open, then ABSENT); a lock timeout (exit 3, then ABSENT); and a clean
   apply, reconcile (APPLIED), rollback and re-apply.
+
+(2026-12-17, F44) Check 10 and its post-check counterpart are covered on
+real PostgreSQL by CMD-PG-ROLES (`server/__tests__/migration-005-preflight-roles.pg.test.mjs`):
+for each role shape, the prediction before 005, the check after 005, the
+post-check and an actual email change as that role agree. The shapes are a
+Neon-equivalent role (no login, inherits `pg_read_all_data` and
+`pg_write_all_data`): passes. A member of the migration role: passes. A role
+with read-only inheritance and an `UPDATE (email)` grant: fails. A role with
+write-only inheritance: fails. An ordinary login role with `UPDATE (email)`:
+fails. A no-login role with only privileges on `"user"`: fails. A
+`NOINHERIT` member of both predefined roles: fails. The application role
+alone: passes.
 
 Driver refusals and output propagation are also covered by
 `server/__tests__/migration-005-tools.test.mjs`, which runs in CI.
