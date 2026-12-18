@@ -14,7 +14,9 @@ const PackingList = () => {
   const userId = useSelector((state) => state.user?.id);
   const ownsRoute = packingState.tripId != null && String(packingState.tripId) === String(tripId);
   const packingList = ownsRoute ? packingState.items : [];
-  const userItems = useSelector((state) => state.userItems);
+  const library = useSelector((state) => state.userItems);
+  const ownsLibrary = library.ownerId != null && userId != null && String(library.ownerId) === String(userId);
+  const userItems = ownsLibrary ? library.items : [];
   const [newItem, setNewItem] = useState({ item_name: '', category: '' });
   const [addedItems, setAddedItems] = useState([]);
   const [activeTab, setActiveTab] = useState('list');
@@ -28,7 +30,7 @@ const PackingList = () => {
 
   useEffect(() => {
     if (tripId && userId != null) dispatch({ type: 'FETCH_PACKING_LIST', payload: { tripId } });
-    dispatch({ type: 'FETCH_USER_ITEMS' });
+    if (userId != null) dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId) } });
   }, [dispatch, tripId, userId]);
 
   const handleAddUserItem = (e) => {
@@ -176,7 +178,10 @@ const PackingList = () => {
       {/* Item library tab */}
       {activeTab === 'items' && (
         <UserItems
+          key={`${tripId}|${userId ?? ''}|${library.sessionGeneration}`}
           userItems={userItems}
+          libraryState={ownsLibrary ? library : { loading: userId != null, error: null, loaded: false }}
+          onRetryLibrary={() => userId != null && dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId) } })}
           handleAddToPackingList={handleAddToPackingList}
           handleDeleteUserItem={handleDeleteUserItem}
           handleUpdateUserItem={handleUpdateUserItem}
