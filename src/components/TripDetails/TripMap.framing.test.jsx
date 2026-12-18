@@ -10,8 +10,10 @@ const ops = { easeTo: vi.fn(), fitBounds: vi.fn(), getContainer: () => ({ client
 let onLoadProp;
 vi.mock('react-map-gl', async () => {
   const React = await import('react');
+  const MockMap = React.forwardRef((props, ref) => { onLoadProp = props.onLoad; React.useImperativeHandle(ref, () => ops); return <div>{props.children}</div>; });
+  MockMap.displayName = 'MockMap';
   return {
-    default: Object.assign(React.forwardRef((props, ref) => { onLoadProp = props.onLoad; React.useImperativeHandle(ref, () => ops); return <div>{props.children}</div>; }), { displayName: 'MockMap' }),
+    default: MockMap,
     Marker: ({ children }) => <div>{children}</div>,
     Popup: ({ children }) => <div>{children}</div>,
   };
