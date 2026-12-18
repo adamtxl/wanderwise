@@ -11,7 +11,7 @@ let onLoadProp;
 vi.mock('react-map-gl', async () => {
   const React = await import('react');
   return {
-    default: React.forwardRef((props, ref) => { onLoadProp = props.onLoad; React.useImperativeHandle(ref, () => ops); return <div>{props.children}</div>; }),
+    default: Object.assign(React.forwardRef((props, ref) => { onLoadProp = props.onLoad; React.useImperativeHandle(ref, () => ops); return <div>{props.children}</div>; }), { displayName: 'MockMap' }),
     Marker: ({ children }) => <div>{children}</div>,
     Popup: ({ children }) => <div>{children}</div>,
   };
