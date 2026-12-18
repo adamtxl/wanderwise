@@ -4,6 +4,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import React from 'react';
 import { Provider } from 'react-redux';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import TripMap from './TripMap';
 import rootReducer from '../../redux/reducers/_root.reducer';
 const ops = { easeTo: vi.fn(), fitBounds: vi.fn(), getContainer: () => ({ clientWidth: 800, clientHeight: 600 }) };
@@ -54,12 +55,23 @@ it('trip change identical bounds reframes once, then equivalent refresh does not
   act(() => setLocs([...one], 2));
   expect(ops.easeTo).toHaveBeenCalledTimes(2);
 });
-it('failed easeTo does not crash and remains retry-eligible', () => {
+it('failed easeTo retries exactly once on equivalent refresh', () => {
   ops.easeTo.mockImplementationOnce(() => { throw new Error('boom'); });
   const { setLocs } = setup(one);
   act(() => onLoadProp());
-  act(() => setLocs([...one, { itinerary_id: 7, latitude: 10, longitude: 20 }]));
-  // retry triggered by bounds identity change or refresh; at minimum no crash and second attempt allowed
-  act(() => setLocs(one));
-  expect(ops.easeTo.mock.calls.length).toBeGreaterThanOrEqual(1);
+  expect(ops.easeTo).toHaveBeenCalledTimes(1);
+  act(() => setLocs([...one]));
+  expect(ops.easeTo).toHaveBeenCalledTimes(2);
+  act(() => setLocs([...one]));
+  expect(ops.easeTo).toHaveBeenCalledTimes(2);
+});
+it('failed fitBounds retries exactly once on equivalent refresh', () => {
+  ops.fitBounds.mockImplementationOnce(() => { throw new Error('boom'); });
+  const { setLocs } = setup(two);
+  act(() => onLoadProp());
+  expect(ops.fitBounds).toHaveBeenCalledTimes(1);
+  act(() => setLocs([...two]));
+  expect(ops.fitBounds).toHaveBeenCalledTimes(2);
+  act(() => setLocs([...two]));
+  expect(ops.fitBounds).toHaveBeenCalledTimes(2);
 });
