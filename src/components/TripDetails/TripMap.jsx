@@ -23,12 +23,7 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       : [];
   const itineraries = useSelector((state) => state.itineraries.itineraries) || [];
 
-  // Controlled view state (react-map-gl 7+)
-  const [viewState, setViewState] = useState({
-    latitude: 46.8772,
-    longitude: -96.7898,
-    zoom: 10,
-  });
+  const initialViewState = { latitude: 46.8772, longitude: -96.7898, zoom: 10 };
 
   const [selection, setSelection] = useState(null);
   const selectionKey = `${tripId}|${userId ?? ''}`;
@@ -69,17 +64,14 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
     const { bounds, center, isSinglePoint } = tripMapBounds;
 
     // Stringify bounds to detect actual content change
-    const boundsKey = bounds.toString();
+    const boundsKey = `${tripId}|${bounds.toString()}`;
     const boundsChanged = prevBoundsRef.current !== boundsKey;
     prevBoundsRef.current = boundsKey;
 
     if (isSinglePoint) {
-      setViewState((vs) => ({
-        ...vs,
-        longitude: center.longitude,
-        latitude: center.latitude,
-        zoom: 14,
-      }));
+      if (didFitRef.current && !boundsChanged) return;
+      didFitRef.current = true;
+      mapRef.current.easeTo?.({ center: [center.longitude, center.latitude], zoom: 14, duration: 50 });
       return;
     }
 
@@ -103,10 +95,11 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       // take down the whole trip page.
       console.error('Could not fit trip map to its locations', error);
     }
-  }, [tripMapBounds, mapLoaded]);
+  }, [tripMapBounds, mapLoaded, tripId]);
 
   useEffect(() => {
     didFitRef.current = false;
+    prevBoundsRef.current = null;
   }, [tripId]);
 
   const handleMarkerClick = (location) => {
@@ -152,9 +145,8 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       mapboxAccessToken={MAPBOX_TOKEN}
       mapStyle="mapbox://styles/mapbox/streets-v11"
       style={{ width: '100%', height: 800 }}
-      viewState={viewState}
+      initialViewState={initialViewState}
       onLoad={() => setMapLoaded(true)}
-      onMoveEnd={(evt) => setViewState(evt.viewState)}
       getCursor={cursorFn}
       touchAction="pan-y" // or "none" if you prefer to disable page scroll on touch
       dragPan={true}

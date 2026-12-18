@@ -1,5 +1,5 @@
 // ../Maps/Map.jsx
-import React, { useState, useCallback } from 'react';
+import React from 'react';
 import Map, { Marker } from 'react-map-gl';
 
 const markerIcon = '/images/Globe_4.png';
@@ -35,14 +35,7 @@ export default function AppMap({
   // Controlled vs uncontrolled:
   const isControlled = viewState != null;
 
-  // Uncontrolled internal state
-  const [internalView, setInternalView] = useState(initialViewState);
-  const vs = isControlled ? viewState : internalView;
-
-  // One handler used by the Map:
-  const handleMoveEnd = isControlled
-    ? (e) => onMoveEnd?.(e) // let parent update state
-    : (e) => setInternalView(e.viewState); // update our own state
+  const handleMoveEnd = isControlled ? (e) => onMoveEnd?.(e) : undefined;
 
   const cursorFn =
     getCursor ?? ((s) => (s?.isDragging ? 'grabbing' : s?.isHovering ? 'pointer' : 'grab'));
@@ -52,8 +45,7 @@ export default function AppMap({
       mapboxAccessToken={token}
       mapStyle={mapStyle}
       style={style}
-      viewState={vs}
-      onMoveEnd={handleMoveEnd} // ✅ no setViewState here
+      {...(isControlled ? { viewState, onMoveEnd: handleMoveEnd } : { initialViewState })}
       getCursor={cursorFn}
       touchAction={touchAction}
       dragPan={dragPan}
