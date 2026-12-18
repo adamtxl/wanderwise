@@ -43,7 +43,7 @@ const UserItems = ({
     <div className="ui-wrapper">
       {libraryState.loading && libraryState.loaded && <div role="status">Refreshing your library…</div>}
       {libraryState.error && libraryState.loaded && (
-        <div role="alert">Couldn't refresh your library. <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
+        <div role="alert">Couldn&apos;t refresh your library. <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
       )}
       {/* Category filter */}
       <div className="ui-filters">
@@ -83,7 +83,7 @@ const UserItems = ({
       {libraryState.loading && !libraryState.loaded ? (
         <div className="pl-empty"><div className="pl-empty-heading">Loading your library…</div></div>
       ) : libraryState.error && !libraryState.loaded ? (
-        <div className="pl-empty"><div className="pl-empty-heading">Couldn't load your library</div>
+        <div className="pl-empty"><div className="pl-empty-heading">Couldn&apos;t load your library</div>
         <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
       ) : filteredItems.length === 0 ? (
         <div className="pl-empty">

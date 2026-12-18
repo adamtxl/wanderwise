@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import axios from 'axios';
 import { createStore, applyMiddleware } from 'redux';
 import createSagaMiddleware from 'redux-saga';
-import axios from 'axios';
-import rootReducer from '../reducers/_root.reducer';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
 import userItemsSaga from './userItems.saga';
+import rootReducer from '../reducers/_root.reducer';
 vi.mock('axios');
 const deferred=()=>{let r,j;const p=new Promise((a,b)=>{r=a;j=b});return{p,r,j}};
 function setup(){const sm=createSagaMiddleware();const store=createStore(rootReducer,applyMiddleware(sm));sm.run(userItemsSaga);return store}

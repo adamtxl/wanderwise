@@ -2,6 +2,7 @@
 import { render } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+
 let props;
 vi.mock('react-map-gl', () => ({ default: (p) => { props = p; return <div>{p.children}</div>; }, Marker: ({children}) => <div>{children}</div> }));
 import AppMap from './Map';
