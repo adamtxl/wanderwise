@@ -8,6 +8,9 @@ vi.mock('axios');
 const deferred=()=>{let r,j;const p=new Promise((a,b)=>{r=a;j=b});return{p,r,j}};
 function setup(){const sm=createSagaMiddleware();const store=createStore(rootReducer,applyMiddleware(sm));sm.run(userItemsSaga);return store}
 const login=(s,id)=>s.dispatch({type:'SET_USER',payload:{id}});
+// C-5: one macrotask turn drains every promise/saga continuation queued by a mocked
+// axios settlement (no timers are involved), so assertions run after the worker finishes.
+const settle=()=>new Promise((r)=>setTimeout(r,0));
 const fetchLib=(s,id)=>s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:String(id),sessionGeneration:s.getState().userItems.sessionGeneration}});
 describe('WP-03H.5B',()=>{
  beforeEach(()=>vi.clearAllMocks());
@@ -33,11 +36,11 @@ describe('WP-03H.5B',()=>{
    const s=setup();login(s,1);const d=deferred();axios.post.mockReturnValue(d.p);
    s.dispatch({type:'ADD_USER_ITEM',payload:{item_name:'x'}});
    s.dispatch({type:'LOGOUT'});login(s,2);
-   d.j({response:{status:401}});await Promise.resolve();await Promise.resolve();
+   d.j({response:{status:401}});await settle();
    expect(s.getState().user.id).toBe(2);
    axios.post.mockRejectedValue({response:{status:401}});
    s.dispatch({type:'ADD_USER_ITEM',payload:{item_name:'y'}});
-   await vi.waitFor(()=>expect(s.getState().user.id).toBeUndefined());
+   await settle();expect(s.getState().user.id).toBeUndefined();
  });
  it('refresh failure preserves populated; retry clears error',async()=>{
    const s=setup();login(s,1);axios.get.mockResolvedValue({data:[{item_id:1}]});fetchLib(s,1);
@@ -98,8 +101,15 @@ describe('R1-R6 remediation',()=>{
    const s=setup();login(s,1);const d=deferred();axios[method].mockReturnValue(d.p);axios.get.mockClear();
    const payload=kind==='delete'?5:{item_id:5,item_name:'x'};
    s.dispatch({type:kind.toUpperCase()+'_USER_ITEM',payload});
-   s.dispatch({type:'LOGOUT'});login(s,2);d.r({data:{}});await Promise.resolve();await Promise.resolve();
+   s.dispatch({type:'LOGOUT'});login(s,2);d.r({data:{}});await settle();
    expect(axios.get).not.toHaveBeenCalled();expect(s.getState().user.id).toBe(2);
+ });
+ it.each([['add','post'],['update','put'],['delete','delete']])('%s completion for same account refreshes within settle() (C-5 positive control)',async(kind,method)=>{
+   const s=setup();login(s,1);const d=deferred();axios[method].mockReturnValue(d.p);axios.get.mockReturnValue(new Promise(()=>{}));axios.get.mockClear();
+   const payload=kind==='delete'?5:{item_id:5,item_name:'x'};
+   s.dispatch({type:kind.toUpperCase()+'_USER_ITEM',payload});
+   d.r({data:{}});await settle();
+   expect(axios.get).toHaveBeenCalledTimes(1);
  });
 });
 
