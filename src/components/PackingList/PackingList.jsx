@@ -183,7 +183,7 @@ const PackingList = () => {
           key={`${tripId}|${userId ?? ''}|${library.sessionGeneration}`}
           userItems={userItems}
           libraryState={ownsLibrary ? library : { loading: userId != null, error: null, loaded: false }}
-          onRetryLibrary={() => userId != null && dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId) } })}
+          onRetryLibrary={() => userId != null && dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId), sessionGeneration: library.sessionGeneration } })}
           handleAddToPackingList={handleAddToPackingList}
           handleDeleteUserItem={handleDeleteUserItem}
           handleUpdateUserItem={handleUpdateUserItem}

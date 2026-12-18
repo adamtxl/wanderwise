@@ -8,7 +8,7 @@ vi.mock('axios');
 const deferred=()=>{let r,j;const p=new Promise((a,b)=>{r=a;j=b});return{p,r,j}};
 function setup(){const sm=createSagaMiddleware();const store=createStore(rootReducer,applyMiddleware(sm));sm.run(userItemsSaga);return store}
 const login=(s,id)=>s.dispatch({type:'SET_USER',payload:{id}});
-const fetchLib=(s,id)=>s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:String(id)}});
+const fetchLib=(s,id)=>s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:String(id),sessionGeneration:s.getState().userItems.sessionGeneration}});
 describe('WP-03H.5B',()=>{
  beforeEach(()=>vi.clearAllMocks());
  it('logout clears, pending late fetch rejected, anonymous no fetch',async()=>{
@@ -100,5 +100,34 @@ describe('R1-R6 remediation',()=>{
    s.dispatch({type:kind.toUpperCase()+'_USER_ITEM',payload});
    s.dispatch({type:'LOGOUT'});login(s,2);d.r({data:{}});await Promise.resolve();await Promise.resolve();
    expect(axios.get).not.toHaveBeenCalled();expect(s.getState().user.id).toBe(2);
+ });
+});
+
+describe('R2 admission strictness',()=>{
+ beforeEach(()=>vi.clearAllMocks());
+ it('missing/stale generation rejected, valid pending preserved',async()=>{
+   const s=setup();login(s,1);const d=deferred();axios.get.mockReturnValue(d.p);fetchLib(s,1);await Promise.resolve();
+   const seq=s.getState().userItems.requestSeq;
+   s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:'1'}});
+   s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:'1',sessionGeneration:99}});
+   expect(s.getState().userItems.requestSeq).toBe(seq);
+   d.r({data:[{item_id:3}]});await vi.waitFor(()=>expect(s.getState().userItems.items[0].item_id).toBe(3));
+ });
+ it.each([0,''])('invalid identity %s cannot fetch/mutate or retain ownership',async(id)=>{
+   const s=setup();login(s,1);axios.get.mockResolvedValue({data:[{item_id:1}]});fetchLib(s,1);
+   await vi.waitFor(()=>expect(s.getState().userItems.items).toHaveLength(1));
+   s.dispatch({type:'SET_USER',payload:{id}});
+   expect(s.getState().userItems.items).toEqual([]);
+   axios.get.mockClear();axios.post.mockClear();
+   s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:String(id),sessionGeneration:s.getState().userItems.sessionGeneration}});
+   s.dispatch({type:'ADD_USER_ITEM',payload:{item_name:'x'}});
+   await Promise.resolve();expect(axios.get).not.toHaveBeenCalled();expect(axios.post).not.toHaveBeenCalled();
+ });
+ it('older success after newer failure: newer error survives',async()=>{
+   const s=setup();login(s,1);axios.get.mockRejectedValue(new Error('newer'));fetchLib(s,1);
+   await vi.waitFor(()=>expect(s.getState().userItems.error).toBeTruthy());
+   const st=s.getState().userItems;
+   s.dispatch({type:'SET_USER_ITEMS',payload:[{item_id:1}],meta:{ownerId:'1',seq:st.requestSeq-1,sessionGeneration:st.sessionGeneration}});
+   expect(s.getState().userItems.error).toBeTruthy();expect(s.getState().userItems.items).toEqual([]);
  });
 });

@@ -3,7 +3,7 @@ const initialState = { items: [], ownerId: null, loading: false, error: null, lo
 const invalidating = new Set(['LOGOUT','UNSET_USER','SESSION_ACCOUNT_CHANGED','PROFILE_SESSION_MISMATCH','LOGIN','CHECK_SESSION','LOGIN_FAILED','LOGIN_FAILED_NO_CODE']);
 const reducer = (state = initialState, action) => {
   if (invalidating.has(action.type)) return { ...initialState, sessionGeneration: state.sessionGeneration + 1, requestSeq: state.requestSeq };
-  if (action.type === 'SET_USER' && (action.payload?.id == null || (state.ownerId != null && String(action.payload.id) !== String(state.ownerId)))) {
+  if (action.type === 'SET_USER' && (!action.payload?.id || (state.ownerId != null && String(action.payload.id) !== String(state.ownerId)))) {
     return { ...initialState, sessionGeneration: state.sessionGeneration + 1, requestSeq: state.requestSeq };
   }
   switch (action.type) {

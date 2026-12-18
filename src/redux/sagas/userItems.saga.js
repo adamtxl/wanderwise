@@ -3,18 +3,19 @@ import { call, put, select, takeEvery, takeLatest } from 'redux-saga/effects';
 
 const ctx = function* () {
   const s = yield select();
-  return { ownerId: s.user?.id ?? null, sessionGeneration: s.userItems.sessionGeneration };
+  const id = s.user?.id; const authed = s.user?.isAuthenticated && id != null && id !== '' && id !== 0;
+  return { ownerId: authed ? id : null, sessionGeneration: s.userItems.sessionGeneration };
 };
 const valid = function* (c) {
   const s = yield select();
-  return c.ownerId != null && String(s.user?.id) === String(c.ownerId) && s.userItems.sessionGeneration === c.sessionGeneration;
+  return c.ownerId != null && s.user?.isAuthenticated && String(s.user?.id) === String(c.ownerId) && s.userItems.sessionGeneration === c.sessionGeneration;
 };
 
 function* admitFetch(action) {
   const c = yield* ctx();
   if (c.ownerId == null) return;
   if (action.meta?.ownerId == null || String(action.meta.ownerId) !== String(c.ownerId)) return;
-  if (action.meta?.sessionGeneration != null && action.meta.sessionGeneration !== c.sessionGeneration) return;
+  if (action.meta?.sessionGeneration !== c.sessionGeneration) return;
   yield put({ type: 'FETCH_USER_ITEMS_START', meta: { ownerId: String(c.ownerId) } });
 }
 function* fetchUserItems() {
@@ -36,7 +37,7 @@ function* mutate(kind, action) {
     if (kind === 'add') yield call(axios.post, '/api/user-items', action.payload);
     else if (kind === 'delete') yield call(axios.delete, `/api/user-items/${action.payload}`);
     else yield call(axios.put, `/api/user-items/${action.payload.item_id}`, action.payload);
-    if (yield* valid(c)) yield put({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(c.ownerId) } });
+    if (yield* valid(c)) yield put({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(c.ownerId), sessionGeneration: c.sessionGeneration } });
   } catch (error) {
     if (error.response?.status === 401 && kind === 'add' && (yield* valid(c))) {
       yield put({ type: 'LOGOUT' });
