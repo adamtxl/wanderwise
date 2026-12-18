@@ -7,15 +7,26 @@ const ChecklistComponent = () => {
   const { tripId } = useParams();
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const checklist = useSelector((state) => state.checklistReducer || []);
+  const checklistState = useSelector((state) => state.checklistReducer);
+  const userId = useSelector((state) => state.user?.id);
+  const ownsRoute = checklistState.tripId != null && String(checklistState.tripId) === String(tripId);
+  const checklist = ownsRoute ? checklistState.items : [];
 
   const [newItem, setNewItem] = useState('');
   const [editItemId, setEditItemId] = useState(null);
   const [editedName, setEditedName] = useState('');
+  const localKey = `${tripId}|${userId ?? ''}`;
+  const [localOwner, setLocalOwner] = useState(localKey);
+  if (localOwner !== localKey) {
+    setLocalOwner(localKey);
+    setNewItem('');
+    setEditItemId(null);
+    setEditedName('');
+  }
 
   useEffect(() => {
-    dispatch({ type: 'FETCH_CHECKLIST', payload: tripId });
-  }, [dispatch, tripId]);
+    if (userId != null) dispatch({ type: 'FETCH_CHECKLIST', payload: tripId });
+  }, [dispatch, tripId, userId]);
 
   const handleAddItem = () => {
     if (newItem.trim()) {
@@ -103,7 +114,14 @@ const ChecklistComponent = () => {
       </div>
 
       {/* List */}
-      {checklist.length === 0 ? (
+      {(!ownsRoute || checklistState.loading) && checklist.length === 0 ? (
+        <div className="cl-empty"><div className="cl-empty-heading">Loading checklist…</div></div>
+      ) : ownsRoute && checklistState.error && checklist.length === 0 ? (
+        <div className="cl-empty">
+          <div className="cl-empty-heading">Could not load checklist</div>
+          <button className="btn-cl-primary" onClick={() => dispatch({ type: 'FETCH_CHECKLIST', payload: tripId })}>Retry</button>
+        </div>
+      ) : checklist.length === 0 ? (
         <div className="cl-empty">
           <div className="cl-empty-icon">✅</div>
           <div className="cl-empty-heading">No tasks yet</div>

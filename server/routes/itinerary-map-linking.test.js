@@ -113,11 +113,9 @@ describe('WP-02G.2A linking', () => {
       .filter((f) => f.endsWith('.js'))
       .map((f) => fs.readFileSync(path.join(sagaDir, f), 'utf8'))
       .join('\n');
-    for (const action of [
-      'FETCH_ITINERARY_MAP_ITEMS',
-      'ADD_ITINERARY_MAP_ITEM',
-      'DELETE_ITINERARY_MAP_ITEM',
-    ]) {
+    // Read watcher is takeLatest (WP-03H.1 F13); mutations takeEvery.
+    expect(all.match(/takeLatest\('FETCH_ITINERARY_MAP_ITEMS'/g)).toHaveLength(1);
+    for (const action of ['ADD_ITINERARY_MAP_ITEM', 'DELETE_ITINERARY_MAP_ITEM']) {
       const watchers = all.match(new RegExp(`takeEvery\\('${action}'`, 'g')) || [];
       expect(watchers).toHaveLength(1);
     }

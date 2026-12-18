@@ -1,5 +1,5 @@
 import moment from 'moment';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Card, Button, Container, Row, Col, Spinner, Alert } from 'react-bootstrap';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -7,28 +7,20 @@ import './trips.css';
 
 const TripsComponent = () => {
   const dispatch = useDispatch();
-  const trips = useSelector((state) => state.trip.trips || []);
+  const tripState = useSelector((state) => state.trip);
+  const userId = useSelector((state) => state.user?.id);
+  const trips = tripState.mode === 'current' ? tripState.trips || [] : [];
   const user = useSelector((state) => state.user);
   const categories = useSelector((state) => state.categoryReducer.categories || []);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const loading = tripState.mode !== 'current' || tripState.loading;
+  const error = tripState.mode === 'current' ? tripState.error : null;
   const navigate = useNavigate();
 
   useEffect(() => {
-    const fetchTrips = async () => {
-      try {
-        setLoading(true);
-        dispatch({ type: 'FETCH_TRIPS' });
-        dispatch({ type: 'FETCH_CATEGORIES' });
-        setError(null);
-      } catch (error) {
-        setError('Failed to fetch trips');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchTrips();
-  }, [dispatch]);
+    if (userId == null) return;
+    dispatch({ type: 'FETCH_TRIPS' });
+    dispatch({ type: 'FETCH_CATEGORIES' });
+  }, [dispatch, userId]);
 
   const calculateCountdown = (startDate) => {
     const now = moment();

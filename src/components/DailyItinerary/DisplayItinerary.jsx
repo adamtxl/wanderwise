@@ -25,6 +25,7 @@ const DisplayItineraries = ({
   const navigate = useNavigate();
   const dispatch = useDispatch();
   const reduxItineraries = useSelector((state) => state.itineraries.itineraries);
+  const userId = useSelector((state) => state.user?.id);
   const itinerariesArray = Array.isArray(reduxItineraries) ? reduxItineraries : [];
 
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
@@ -42,10 +43,10 @@ const DisplayItineraries = ({
   const dayOneDate = tripStartDate || uniqueItineraries[0]?.day;
 
   useEffect(() => {
-    if (trip_id) {
+    if (trip_id && userId != null) {
       dispatch({ type: 'FETCH_ITINERARIES', payload: trip_id });
     }
-  }, [trip_id, dispatch]);
+  }, [trip_id, dispatch, userId]);
 
   const handleItineraryChange = (e) => {
     onSelectItinerary({ ...selectedItinerary, [e.target.name]: e.target.value });

@@ -1,5 +1,5 @@
 import moment from 'moment';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Container, Row, Col, Spinner, Alert } from 'react-bootstrap';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
@@ -7,16 +7,17 @@ import './PastTrips.css';
 
 const PastTripsComponent = () => {
   const dispatch = useDispatch();
-  const trips = useSelector((state) => state.trip.trips || []);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const tripState = useSelector((state) => state.trip);
+  const userId = useSelector((state) => state.user?.id);
+  const trips = tripState.mode === 'past' ? tripState.trips || [] : [];
+  const loading = tripState.mode !== 'past' || tripState.loading;
+  const error = tripState.mode === 'past' ? tripState.error : null;
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (userId == null) return;
     dispatch({ type: 'FETCH_PAST_TRIPS' });
-    const timer = setTimeout(() => setLoading(false), 1000);
-    return () => clearTimeout(timer);
-  }, [dispatch]);
+  }, [dispatch, userId]);
 
   const getCategoryIcon = (categoryId) => {
     const icons = {

@@ -57,5 +57,33 @@ export default function rootReducer(state, action) {
   ) {
     return state;
   }
+  // WP-03H.1: account change clears trip-scoped itinerary/location
+  // state so a previous account's data can never be exposed.
+  // F20: obsolete FETCH_LOCATIONS never mutates location state.
+  if (
+    action.type === 'FETCH_LOCATIONS' &&
+    state?.itineraries?.selectedTripId != null &&
+    String(action.payload) !== String(state.itineraries.selectedTripId)
+  ) {
+    return state;
+  }
+  // F18: previous-session map-item results rejected before reducers.
+  if (
+    action.type === 'SET_ITINERARY_MAP_ITEMS' &&
+    action.meta?.sessionGeneration !== state?.itineraries?.sessionGeneration
+  ) {
+    return state;
+  }
+  if (
+    action.type === 'SET_USER' &&
+    action.payload?.id != null &&
+    (state?.user?.id == null
+      ? state?.itineraries?.selectedTripId != null ||
+        (state?.location?.locations?.length ?? 0) > 0
+      : String(state.user.id) !== String(action.payload.id))
+  ) {
+    const cleared = combinedReducer(state, { type: 'SESSION_ACCOUNT_CHANGED' });
+    return combinedReducer(cleared, action);
+  }
   return combinedReducer(state, action);
 }

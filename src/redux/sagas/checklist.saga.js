@@ -1,60 +1,38 @@
 import axios from 'axios';
-import { put, takeEvery, call } from 'redux-saga/effects';
-
-// Worker Saga: Fetch checklist items for a trip
-function* fetchChecklist(action) {
+import { call, put, select, takeEvery, takeLatest } from 'redux-saga/effects';
+function* context(tripId) {
+  return yield select((s) => ({ generation: s.checklistReducer.sessionGeneration, tripId: tripId ?? s.checklistReducer.tripId }));
+}
+function* stillActive(ctx) {
+  const c = yield select((s) => ({ generation: s.checklistReducer.sessionGeneration, tripId: s.checklistReducer.tripId }));
+  if (c.generation !== ctx.generation) return false;
+  if (ctx.tripId == null && c.tripId != null) return false;
+  return c.tripId == null || String(c.tripId) === String(ctx.tripId);
+}
+function* fetchList(action) {
+  const tripId = action.payload?.tripId ?? action.payload;
+  const meta = yield select((s) => ({ tripId: String(tripId), seq: s.checklistReducer.requestSeq, sessionGeneration: s.checklistReducer.sessionGeneration }));
   try {
-    const tripId = action.payload;
-
     const response = yield call(axios.get, `/api/checklist/${tripId}`);
-    yield put({ type: 'SET_CHECKLIST', payload: response.data });
-  } catch (error) {
-    console.error('Error fetching checklist:', error?.response?.status);
+    yield put({ type: 'SET_CHECKLIST', payload: response.data, meta });
+  } catch (e) {
+    yield put({ type: 'FETCH_CHECKLIST_ERROR', payload: 'Failed to load', meta });
+  }
+}
+function* mutate(request, tripId) {
+  const ctx = yield* context(tripId);
+  try { yield call(request); } catch (e) { /* reconcile below */ }
+  if (yield* stillActive(ctx)) {
+    yield put({ type: 'FETCH_CHECKLIST', payload: ctx.tripId });
   }
 }
 
-// Worker Saga: Add a new checklist item
-function* addChecklistItem(action) {
-  try {
-    const newItem = action.payload;
-
-    yield call(axios.post, '/api/checklist', newItem);
-    yield put({ type: 'FETCH_CHECKLIST', payload: newItem.trip_id }); // Refetch checklist after adding
-  } catch (error) {
-    console.error('Error adding checklist item:', error?.response?.status);
-  }
+function* addItem(a){ yield* mutate(()=>axios.post('/api/checklist',a.payload), a.payload.trip_id); }
+function* updateItem(a){ yield* mutate(()=>axios.put(`/api/checklist/${a.payload.checklistId}`,a.payload.updatedItem), a.payload.updatedItem.trip_id); }
+function* deleteItem(a){ yield* mutate(()=>axios.delete(`/api/checklist/${a.payload}`), a.trip_id); }
+export default function* checklistSaga(){
+  yield takeLatest('FETCH_CHECKLIST', fetchList);
+  yield takeEvery('ADD_CHECKLIST_ITEM', addItem);
+  yield takeEvery('UPDATE_CHECKLIST_ITEM', updateItem);
+  yield takeEvery('DELETE_CHECKLIST_ITEM', deleteItem);
 }
-
-// Worker Saga: Update a checklist item (e.g., mark as complete)
-function* updateChecklistItem(action) {
-  try {
-    const { checklistId, updatedItem } = action.payload;
-
-    yield call(axios.put, `/api/checklist/${checklistId}`, updatedItem);
-    yield put({ type: 'FETCH_CHECKLIST', payload: updatedItem.trip_id }); // Refetch checklist after update
-  } catch (error) {
-    console.error('Error updating checklist item:', error?.response?.status);
-  }
-}
-
-// Worker Saga: Delete a checklist item
-function* deleteChecklistItem(action) {
-  try {
-    const checklistId = action.payload;
-
-    yield call(axios.delete, `/api/checklist/${checklistId}`);
-    yield put({ type: 'FETCH_CHECKLIST', payload: action.trip_id }); // Refetch checklist after delete
-  } catch (error) {
-    console.error('Error deleting checklist item:', error?.response?.status);
-  }
-}
-
-// Watcher Saga
-function* checklistSaga() {
-  yield takeEvery('FETCH_CHECKLIST', fetchChecklist);
-  yield takeEvery('ADD_CHECKLIST_ITEM', addChecklistItem);
-  yield takeEvery('UPDATE_CHECKLIST_ITEM', updateChecklistItem);
-  yield takeEvery('DELETE_CHECKLIST_ITEM', deleteChecklistItem);
-}
-
-export default checklistSaga;

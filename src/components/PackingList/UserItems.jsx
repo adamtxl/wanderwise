@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { useSelector } from 'react-redux';
 import './PackingList.css';
 
 const UserItems = ({
@@ -8,13 +7,14 @@ const UserItems = ({
   handleDeleteUserItem,
   handleUpdateUserItem,
   addedItems,
+  packingList = [],
 }) => {
   const [editItemId, setEditItemId] = useState(null);
   const [editItemData, setEditItemData] = useState({ item_name: '', category: '' });
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [categories, setCategories] = useState([]);
   const [visibility, setVisibility] = useState('all'); // 'all' | 'unselected' | 'selected'
-  const packingList = useSelector((state) => state.packingList);
+
 
   useEffect(() => {
     const unique = [...new Set(userItems.map((i) => i.category))].sort();

@@ -10,16 +10,26 @@ const PackingList = () => {
   const { tripId } = useParams();
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const packingList = useSelector((state) => state.packingList);
+  const packingState = useSelector((state) => state.packingList);
+  const userId = useSelector((state) => state.user?.id);
+  const ownsRoute = packingState.tripId != null && String(packingState.tripId) === String(tripId);
+  const packingList = ownsRoute ? packingState.items : [];
   const userItems = useSelector((state) => state.userItems);
   const [newItem, setNewItem] = useState({ item_name: '', category: '' });
   const [addedItems, setAddedItems] = useState([]);
   const [activeTab, setActiveTab] = useState('list');
+  const localKey = `${tripId}|${userId ?? ''}`;
+  const [localOwner, setLocalOwner] = useState(localKey);
+  if (localOwner !== localKey) {
+    setLocalOwner(localKey);
+    setNewItem({ item_name: '', category: '' });
+    setAddedItems([]);
+  }
 
   useEffect(() => {
-    if (tripId) dispatch({ type: 'FETCH_PACKING_LIST', payload: { tripId } });
+    if (tripId && userId != null) dispatch({ type: 'FETCH_PACKING_LIST', payload: { tripId } });
     dispatch({ type: 'FETCH_USER_ITEMS' });
-  }, [dispatch, tripId]);
+  }, [dispatch, tripId, userId]);
 
   const handleAddUserItem = (e) => {
     e.preventDefault();
@@ -118,7 +128,14 @@ const PackingList = () => {
       {/* Packing list tab */}
       {activeTab === 'list' && (
         <div className="pl-section">
-          {packingList.length === 0 ? (
+          {(!ownsRoute || packingState.loading) && packingList.length === 0 ? (
+            <div className="pl-empty"><div className="pl-empty-heading">Loading packing list…</div></div>
+          ) : ownsRoute && packingState.error && packingList.length === 0 ? (
+            <div className="pl-empty">
+              <div className="pl-empty-heading">Could not load packing list</div>
+              <button className="btn-pl-primary" onClick={() => dispatch({ type: 'FETCH_PACKING_LIST', payload: { tripId } })}>Retry</button>
+            </div>
+          ) : packingList.length === 0 ? (
             <div className="pl-empty">
               <div className="pl-empty-icon">🧳</div>
               <div className="pl-empty-heading">Nothing packed yet</div>
@@ -164,6 +181,7 @@ const PackingList = () => {
           handleDeleteUserItem={handleDeleteUserItem}
           handleUpdateUserItem={handleUpdateUserItem}
           addedItems={addedItems}
+          packingList={packingList}
         />
       )}
 
