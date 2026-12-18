@@ -55,3 +55,50 @@ describe('WP-03H.5B',()=>{
    await vi.waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(2));
  });
 });
+
+describe('R1-R6 remediation',()=>{
+ beforeEach(()=>vi.clearAllMocks());
+ it.each(['CHECK_SESSION','LOGIN_FAILED','LOGIN_FAILED_NO_CODE'])('accepted %s invalidates library',async(type)=>{
+   const s=setup();login(s,1);axios.get.mockResolvedValue({data:[{item_id:1}]});fetchLib(s,1);
+   await vi.waitFor(()=>expect(s.getState().userItems.items).toHaveLength(1));
+   s.dispatch({type});expect(s.getState().userItems.items).toEqual([]);expect(s.getState().userItems.loaded).toBe(false);
+ });
+ it('SET_USER without id invalidates; stale epoch outcome does not clear newer session',async()=>{
+   const s=setup();login(s,1);axios.get.mockResolvedValue({data:[{item_id:1}]});fetchLib(s,1);
+   await vi.waitFor(()=>expect(s.getState().userItems.items).toHaveLength(1));
+   const epoch=s.getState().profile.epoch;
+   s.dispatch({type:'LOGIN_FAILED',meta:{epoch:epoch+99}});
+   expect(s.getState().userItems.items).toHaveLength(1);
+   s.dispatch({type:'SET_USER',payload:{}});
+   expect(s.getState().userItems.items).toEqual([]);
+ });
+ it('invalid fetch admission does not cancel or corrupt valid pending request',async()=>{
+   const s=setup();login(s,2);const d=deferred();axios.get.mockReturnValue(d.p);fetchLib(s,2);
+   await Promise.resolve();
+   s.dispatch({type:'FETCH_USER_ITEMS',meta:{ownerId:'1'}});
+   s.dispatch({type:'FETCH_USER_ITEMS'});
+   expect(s.getState().userItems.ownerId).toBe('2');expect(s.getState().userItems.loading).toBe(true);
+   d.r({data:[{item_id:9}]});await vi.waitFor(()=>expect(s.getState().userItems.items[0].item_id).toBe(9));
+ });
+ it('actual A->B->A late original A rejected; same-account relogin stale rejected',async()=>{
+   const s=setup();login(s,1);const d=deferred();axios.get.mockReturnValueOnce(d.p);fetchLib(s,1);await Promise.resolve();
+   s.dispatch({type:'LOGOUT'});login(s,2);s.dispatch({type:'LOGOUT'});login(s,1);
+   d.r({data:[{item_id:1,item_name:'stale'}]});await Promise.resolve();await Promise.resolve();
+   expect(s.getState().userItems.items).toEqual([]);
+ });
+ it('older failure after newer success and older success after newer failure rejected (reducer guard)',async()=>{
+   const s=setup();login(s,1);axios.get.mockResolvedValue({data:[{item_id:2}]});fetchLib(s,1);
+   await vi.waitFor(()=>expect(s.getState().userItems.items).toHaveLength(1));
+   const st=s.getState().userItems;
+   s.dispatch({type:'FETCH_USER_ITEMS_ERROR',payload:'old',meta:{ownerId:'1',seq:st.requestSeq-1,sessionGeneration:st.sessionGeneration}});
+   s.dispatch({type:'SET_USER_ITEMS',payload:[{item_id:1}],meta:{ownerId:'1',seq:st.requestSeq-1,sessionGeneration:st.sessionGeneration}});
+   expect(s.getState().userItems.items[0].item_id).toBe(2);expect(s.getState().userItems.error).toBeNull();
+ });
+ it.each([['add','post'],['update','put'],['delete','delete']])('%s completion after account change: no refresh/logout',async(kind,method)=>{
+   const s=setup();login(s,1);const d=deferred();axios[method].mockReturnValue(d.p);axios.get.mockClear();
+   const payload=kind==='delete'?5:{item_id:5,item_name:'x'};
+   s.dispatch({type:kind.toUpperCase()+'_USER_ITEM',payload});
+   s.dispatch({type:'LOGOUT'});login(s,2);d.r({data:{}});await Promise.resolve();await Promise.resolve();
+   expect(axios.get).not.toHaveBeenCalled();expect(s.getState().user.id).toBe(2);
+ });
+});

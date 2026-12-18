@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import './PackingList.css';
 
 const UserItems = ({
@@ -41,6 +41,10 @@ const UserItems = ({
 
   return (
     <div className="ui-wrapper">
+      {libraryState.loading && libraryState.loaded && <div role="status">Refreshing your library…</div>}
+      {libraryState.error && libraryState.loaded && (
+        <div role="alert">Couldn't refresh your library. <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
+      )}
       {/* Category filter */}
       <div className="ui-filters">
         {['All', ...categories].map((cat) => (
@@ -105,7 +109,6 @@ const UserItems = ({
         </div>
       ) : (
         <>
-        {libraryState.error && <div className="pl-empty"><div className="pl-empty-heading">Couldn't refresh your library</div><button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>}
         <div className="ui-grid">
           {filteredItems.map((item) => {
             const onList = isOnList(item);

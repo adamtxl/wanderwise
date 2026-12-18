@@ -10,6 +10,13 @@ const valid = function* (c) {
   return c.ownerId != null && String(s.user?.id) === String(c.ownerId) && s.userItems.sessionGeneration === c.sessionGeneration;
 };
 
+function* admitFetch(action) {
+  const c = yield* ctx();
+  if (c.ownerId == null) return;
+  if (action.meta?.ownerId == null || String(action.meta.ownerId) !== String(c.ownerId)) return;
+  if (action.meta?.sessionGeneration != null && action.meta.sessionGeneration !== c.sessionGeneration) return;
+  yield put({ type: 'FETCH_USER_ITEMS_START', meta: { ownerId: String(c.ownerId) } });
+}
 function* fetchUserItems() {
   const c = yield* ctx();
   if (c.ownerId == null) return;
@@ -37,7 +44,8 @@ function* mutate(kind, action) {
   }
 }
 function* userItemsSaga() {
-  yield takeLatest('FETCH_USER_ITEMS', fetchUserItems);
+  yield takeEvery('FETCH_USER_ITEMS', admitFetch);
+  yield takeLatest('FETCH_USER_ITEMS_START', fetchUserItems);
   yield takeEvery('ADD_USER_ITEM', (a) => mutate('add', a));
   yield takeEvery('DELETE_USER_ITEM', (a) => mutate('delete', a));
   yield takeEvery('UPDATE_USER_ITEM', (a) => mutate('update', a));

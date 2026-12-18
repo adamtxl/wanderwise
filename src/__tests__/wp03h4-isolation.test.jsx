@@ -24,7 +24,7 @@ function mount(Page) {
   mw.run(checklist);
   axios.get = (url) => new Promise((ok, fail) => q.push({ url, ok: (data) => ok({ data }), fail }));
   store.dispatch({ type: 'SET_USER', payload: { id: 1 } });
-  store.dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: '1' } });
+  store.dispatch({ type: 'FETCH_USER_ITEMS_START', meta: { ownerId: '1' } });
   store.dispatch({
     type: 'SET_USER_ITEMS',
     payload: [{ item_name: 'hat', category: 'gear', item_id: 1 }],

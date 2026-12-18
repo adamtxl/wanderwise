@@ -1,13 +1,13 @@
 // WP-03H.5B F45/F46: personal library owned by account + session + request.
 const initialState = { items: [], ownerId: null, loading: false, error: null, loaded: false, requestSeq: 0, sessionGeneration: 0 };
-const invalidating = new Set(['LOGOUT','UNSET_USER','SESSION_ACCOUNT_CHANGED','PROFILE_SESSION_MISMATCH','LOGIN']);
+const invalidating = new Set(['LOGOUT','UNSET_USER','SESSION_ACCOUNT_CHANGED','PROFILE_SESSION_MISMATCH','LOGIN','CHECK_SESSION','LOGIN_FAILED','LOGIN_FAILED_NO_CODE']);
 const reducer = (state = initialState, action) => {
   if (invalidating.has(action.type)) return { ...initialState, sessionGeneration: state.sessionGeneration + 1, requestSeq: state.requestSeq };
-  if (action.type === 'SET_USER' && action.payload?.id != null && state.ownerId != null && String(action.payload.id) !== String(state.ownerId)) {
+  if (action.type === 'SET_USER' && (action.payload?.id == null || (state.ownerId != null && String(action.payload.id) !== String(state.ownerId)))) {
     return { ...initialState, sessionGeneration: state.sessionGeneration + 1, requestSeq: state.requestSeq };
   }
   switch (action.type) {
-    case 'FETCH_USER_ITEMS': {
+    case 'FETCH_USER_ITEMS_START': {
       const ownerId = action.meta?.ownerId;
       if (ownerId == null) return state;
       const sameOwner = state.ownerId != null && String(state.ownerId) === String(ownerId);

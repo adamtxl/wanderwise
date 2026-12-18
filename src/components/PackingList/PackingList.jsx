@@ -20,7 +20,7 @@ const PackingList = () => {
   const [newItem, setNewItem] = useState({ item_name: '', category: '' });
   const [addedItems, setAddedItems] = useState([]);
   const [activeTab, setActiveTab] = useState('list');
-  const localKey = `${tripId}|${userId ?? ''}`;
+  const localKey = `${tripId}|${userId ?? ''}|${library.sessionGeneration}`;
   const [localOwner, setLocalOwner] = useState(localKey);
   if (localOwner !== localKey) {
     setLocalOwner(localKey);
@@ -30,8 +30,10 @@ const PackingList = () => {
 
   useEffect(() => {
     if (tripId && userId != null) dispatch({ type: 'FETCH_PACKING_LIST', payload: { tripId } });
-    if (userId != null) dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId) } });
   }, [dispatch, tripId, userId]);
+  useEffect(() => {
+    if (userId != null) dispatch({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(userId), sessionGeneration: library.sessionGeneration } });
+  }, [dispatch, userId, library.sessionGeneration]);
 
   const handleAddUserItem = (e) => {
     e.preventDefault();
