@@ -1,56 +1,54 @@
 import axios from 'axios';
-import { call, put, takeEvery } from 'redux-saga/effects';
+import { call, put, select, takeEvery, takeLatest } from 'redux-saga/effects';
 
-// Fetch User Items
+const ctx = function* () {
+  const s = yield select();
+  const id = s.user?.id; const authed = s.user?.isAuthenticated && id != null && id !== '' && id !== 0;
+  return { ownerId: authed ? id : null, sessionGeneration: s.userItems.sessionGeneration };
+};
+const valid = function* (c) {
+  const s = yield select();
+  return c.ownerId != null && s.user?.isAuthenticated && String(s.user?.id) === String(c.ownerId) && s.userItems.sessionGeneration === c.sessionGeneration;
+};
+
+function* admitFetch(action) {
+  const c = yield* ctx();
+  if (c.ownerId == null) return;
+  if (action.meta?.ownerId == null || String(action.meta.ownerId) !== String(c.ownerId)) return;
+  if (action.meta?.sessionGeneration !== c.sessionGeneration) return;
+  yield put({ type: 'FETCH_USER_ITEMS_START', meta: { ownerId: String(c.ownerId) } });
+}
 function* fetchUserItems() {
+  const c = yield* ctx();
+  if (c.ownerId == null) return;
+  const seq = (yield select()).userItems.requestSeq;
+  const meta = { ownerId: String(c.ownerId), seq, sessionGeneration: c.sessionGeneration };
   try {
     const response = yield call(axios.get, '/api/user-items');
-    yield put({ type: 'SET_USER_ITEMS', payload: response.data });
+    yield put({ type: 'SET_USER_ITEMS', payload: response.data, meta });
   } catch (error) {
-    console.error('Error fetching user items:', error?.response?.status);
+    yield put({ type: 'FETCH_USER_ITEMS_ERROR', payload: 'Failed to load library', meta });
   }
 }
-
-// Add User Item
-function* addUserItem(action) {
+function* mutate(kind, action) {
+  const c = yield* ctx();
+  if (c.ownerId == null) return;
   try {
-    const response = yield call(axios.post, '/api/user-items', action.payload);
-    yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
+    if (kind === 'add') yield call(axios.post, '/api/user-items', action.payload);
+    else if (kind === 'delete') yield call(axios.delete, `/api/user-items/${action.payload}`);
+    else yield call(axios.put, `/api/user-items/${action.payload.item_id}`, action.payload);
+    if (yield* valid(c)) yield put({ type: 'FETCH_USER_ITEMS', meta: { ownerId: String(c.ownerId), sessionGeneration: c.sessionGeneration } });
   } catch (error) {
-    console.error('Error adding user item:', error?.response?.status);
-    // Handle unauthorized error
-    if (error.response && error.response.status === 401) {
+    if (error.response?.status === 401 && kind === 'add' && (yield* valid(c))) {
       yield put({ type: 'LOGOUT' });
     }
   }
 }
-
-// Delete User Item
-function* deleteUserItem(action) {
-  try {
-    yield call(axios.delete, `/api/user-items/${action.payload}`);
-    yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
-  } catch (error) {
-    console.error('Error deleting user item:', error?.response?.status);
-  }
-}
-
-// Update User Item
-function* updateUserItem(action) {
-  try {
-    yield call(axios.put, `/api/user-items/${action.payload.item_id}`, action.payload);
-    yield put({ type: 'FETCH_USER_ITEMS' }); // Refresh user items
-  } catch (error) {
-    console.error('Error updating user item:', error?.response?.status);
-  }
-}
-
-// Root saga for user items
 function* userItemsSaga() {
-  yield takeEvery('FETCH_USER_ITEMS', fetchUserItems);
-  yield takeEvery('ADD_USER_ITEM', addUserItem);
-  yield takeEvery('DELETE_USER_ITEM', deleteUserItem);
-  yield takeEvery('UPDATE_USER_ITEM', updateUserItem);
+  yield takeEvery('FETCH_USER_ITEMS', admitFetch);
+  yield takeLatest('FETCH_USER_ITEMS_START', fetchUserItems);
+  yield takeEvery('ADD_USER_ITEM', (a) => mutate('add', a));
+  yield takeEvery('DELETE_USER_ITEM', (a) => mutate('delete', a));
+  yield takeEvery('UPDATE_USER_ITEM', (a) => mutate('update', a));
 }
-
 export default userItemsSaga;

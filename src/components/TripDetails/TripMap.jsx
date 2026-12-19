@@ -23,12 +23,7 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       : [];
   const itineraries = useSelector((state) => state.itineraries.itineraries) || [];
 
-  // Controlled view state (react-map-gl 7+)
-  const [viewState, setViewState] = useState({
-    latitude: 46.8772,
-    longitude: -96.7898,
-    zoom: 10,
-  });
+  const initialViewState = { latitude: 46.8772, longitude: -96.7898, zoom: 10 };
 
   const [selection, setSelection] = useState(null);
   const selectionKey = `${tripId}|${userId ?? ''}`;
@@ -60,54 +55,29 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
     }
   }, [itineraries, tripId, dispatch]);
 
-  const didFitRef = useRef(false);
-  const prevBoundsRef = useRef(null);
+  const framedKeyRef = useRef(null);
 
   useEffect(() => {
-    if (!mapRef.current || !tripMapBounds) return;
-
+    if (!mapLoaded || !mapRef.current || !tripMapBounds) return;
     const { bounds, center, isSinglePoint } = tripMapBounds;
-
-    // Stringify bounds to detect actual content change
-    const boundsKey = bounds.toString();
-    const boundsChanged = prevBoundsRef.current !== boundsKey;
-    prevBoundsRef.current = boundsKey;
-
-    if (isSinglePoint) {
-      setViewState((vs) => ({
-        ...vs,
-        longitude: center.longitude,
-        latitude: center.latitude,
-        zoom: 14,
-      }));
-      return;
-    }
-
-    // Re-fit whenever bounds actually change with real data
-    if (didFitRef.current && !boundsChanged) return;
-
-    // Padding wider than the map itself also makes fitBounds throw the
-    // same NaN error, so shrink it to fit the container we actually have.
+    const framingKey = `${tripId}|${bounds.toString()}`;
+    if (framedKeyRef.current === framingKey) return;
     const container = mapRef.current.getContainer?.();
     const width = container?.clientWidth;
     const height = container?.clientHeight;
     if ((width !== undefined && width <= 0) || (height !== undefined && height <= 0)) return;
-    const padding =
-      width && height ? Math.max(0, Math.min(60, Math.floor(Math.min(width, height) / 4))) : 60;
-
-    didFitRef.current = true;
     try {
-      mapRef.current.fitBounds(bounds, { padding, duration: 50 });
+      if (isSinglePoint) {
+        mapRef.current.easeTo({ center: [center.longitude, center.latitude], zoom: 14, duration: 50 });
+      } else {
+        const padding = width && height ? Math.max(0, Math.min(60, Math.floor(Math.min(width, height) / 4))) : 60;
+        mapRef.current.fitBounds(bounds, { padding, duration: 50 });
+      }
+      framedKeyRef.current = framingKey;
     } catch (error) {
-      // A framing failure should leave the map at its current view, not
-      // take down the whole trip page.
-      console.error('Could not fit trip map to its locations', error);
+      console.error('Could not frame trip map to its locations', error);
     }
-  }, [tripMapBounds, mapLoaded]);
-
-  useEffect(() => {
-    didFitRef.current = false;
-  }, [tripId]);
+  }, [tripMapBounds, mapLoaded, tripId]);
 
   const handleMarkerClick = (location) => {
     let matched = itineraries.find(
@@ -152,9 +122,8 @@ const TripMap = ({ tripId, getCursor: getCursorProp, onMarkerClick }) => {
       mapboxAccessToken={MAPBOX_TOKEN}
       mapStyle="mapbox://styles/mapbox/streets-v11"
       style={{ width: '100%', height: 800 }}
-      viewState={viewState}
+      initialViewState={initialViewState}
       onLoad={() => setMapLoaded(true)}
-      onMoveEnd={(evt) => setViewState(evt.viewState)}
       getCursor={cursorFn}
       touchAction="pan-y" // or "none" if you prefer to disable page scroll on touch
       dragPan={true}

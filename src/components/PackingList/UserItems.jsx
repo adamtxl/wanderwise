@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import './PackingList.css';
 
 const UserItems = ({
@@ -8,18 +8,16 @@ const UserItems = ({
   handleUpdateUserItem,
   addedItems,
   packingList = [],
+  libraryState = { loading: false, error: null, loaded: true },
+  onRetryLibrary,
 }) => {
   const [editItemId, setEditItemId] = useState(null);
   const [editItemData, setEditItemData] = useState({ item_name: '', category: '' });
   const [selectedCategory, setSelectedCategory] = useState('All');
-  const [categories, setCategories] = useState([]);
   const [visibility, setVisibility] = useState('all'); // 'all' | 'unselected' | 'selected'
 
 
-  useEffect(() => {
-    const unique = [...new Set(userItems.map((i) => i.category))].sort();
-    setCategories(unique);
-  }, [userItems]);
+  const categories = [...new Set(userItems.map((i) => i.category))].sort();
 
   const handleSaveClick = () => {
     handleUpdateUserItem({ ...editItemData, item_id: editItemId });
@@ -43,6 +41,10 @@ const UserItems = ({
 
   return (
     <div className="ui-wrapper">
+      {libraryState.loading && libraryState.loaded && <div role="status">Refreshing your library…</div>}
+      {libraryState.error && libraryState.loaded && (
+        <div role="alert">Couldn&apos;t refresh your library. <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
+      )}
       {/* Category filter */}
       <div className="ui-filters">
         {['All', ...categories].map((cat) => (
@@ -78,7 +80,12 @@ const UserItems = ({
         </button>
       </div>
 
-      {filteredItems.length === 0 ? (
+      {libraryState.loading && !libraryState.loaded ? (
+        <div className="pl-empty"><div className="pl-empty-heading">Loading your library…</div></div>
+      ) : libraryState.error && !libraryState.loaded ? (
+        <div className="pl-empty"><div className="pl-empty-heading">Couldn&apos;t load your library</div>
+        <button className="btn-pl-ghost" onClick={onRetryLibrary}>Retry</button></div>
+      ) : filteredItems.length === 0 ? (
         <div className="pl-empty">
           <div className="pl-empty-icon">🗂️</div>
           <div className="pl-empty-heading">
@@ -101,6 +108,7 @@ const UserItems = ({
           </p>
         </div>
       ) : (
+        <>
         <div className="ui-grid">
           {filteredItems.map((item) => {
             const onList = isOnList(item);
@@ -178,6 +186,7 @@ const UserItems = ({
             );
           })}
         </div>
+        </>
       )}
     </div>
   );
